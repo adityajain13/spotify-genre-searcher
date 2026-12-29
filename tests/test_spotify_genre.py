@@ -1,0 +1,401 @@
+"""Unit tests for spotify_genre. They run on Linux too: no Windows APIs are touched."""
+import os
+import subprocess
+import sys
+import threading
+import types
+import urllib.parse
+
+import pytest
+import spotipy
+from spotipy.oauth2 import SpotifyOauthError
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import spotify_genre as sg  # noqa: E402
+
+T0 = 1000.0
+
+
+class Clock:
+    def __init__(self):
+        self.t = T0
+
+    def __call__(self):
+        return self.t
+
+
+class FakePlayer:
+    def __init__(self):
+        self.song = None
+
+    def now_playing(self):
+        return self.song
+
+
+class FakeSpotify:
+    def __init__(self):
+        self.playbacks = []   # answers to current_playback, in order; the last one repeats
+        self.errors = []      # exceptions raised by the next current_playback calls
+        self.liked = set()
+        self.playback_calls = 0
+        self.contains_calls = 0
+
+    def current_playback(self):
+        self.playback_calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return self.playbacks.pop(0) if len(self.playbacks) > 1 else self.playbacks[0]
+
+    def current_user_saved_tracks_contains(self, ids):
+        self.contains_calls += 1
+        return [i in self.liked for i in ids]
+
+
+class FakeView:
+    def __init__(self, can_hide=True):
+        self.can_hide = can_hide
+        self.shown = []
+        self.hides = 0
+
+    def show(self, url):
+        self.shown.append(url)
+
+    def hide(self):
+        self.hides += 1
+
+
+def playback(tid="t1", name="Song", artist="Artist", device="PC", kind="track"):
+    return {"device": {"name": device},
+            "item": {"type": kind, "id": tid, "name": name, "artists": [{"name": artist}]}}
+
+
+def make(view=None, **kwargs):
+    clock, player, sp = Clock(), FakePlayer(), FakeSpotify()
+    view = view or FakeView()
+    mon = sg.Monitor(player, sp, view, kwargs.pop("device", "PC"), clock=clock,
+                     sleep=lambda s: None, **kwargs)
+    return mon, player, sp, view, clock
+
+
+def tick_n(mon, clock, n):
+    for _ in range(n):
+        mon.tick()
+        clock.t += 1
+
+
+URL = sg.search_url("Song", "Artist")
+
+
+def test_search_url_encodes_ampersand_and_non_ascii():
+    url = sg.search_url("Rock & Roll", "Zoë Keating")
+    assert url.startswith("https://www.google.com/search?")
+    query = urllib.parse.urlsplit(url).query
+    assert query == "q=Rock+%26+Roll+Zo%C3%AB+Keating+genre"
+    assert urllib.parse.parse_qs(query) == {"q": ["Rock & Roll Zoë Keating genre"]}
+
+
+def test_liked_song_shows_once_after_three_seconds():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 3)  # seen for 0, 1 and 2 seconds: not yet
+    assert sp.playback_calls == 0
+    tick_n(mon, clock, 1)  # seen for 3 seconds
+    assert view.shown == [URL]
+    assert sp.playback_calls == 1
+    tick_n(mon, clock, 10)  # no second search for the same song
+    assert view.shown == [URL]
+    assert sp.playback_calls == 1
+
+
+def test_skipped_songs_make_no_api_calls():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    for i in range(20):
+        player.song = (f"Song {i}", "Artist")
+        tick_n(mon, clock, 2)
+    assert sp.playback_calls == 0
+    assert sp.contains_calls == 0
+    assert view.shown == []
+
+
+def test_song_not_in_liked_songs_is_not_shown():
+    mon, player, sp, view, clock = make()
+    sp.liked = set()
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 6)
+    assert sp.playback_calls == 1
+    assert sp.contains_calls == 1
+    assert view.shown == []
+
+
+def test_song_on_another_device_is_not_shown():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1", device="Phone")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 6)
+    assert view.shown == []
+    assert sp.contains_calls == 0
+    assert "Phone" in mon.status and "PC" in mon.status
+
+
+def test_pause_and_resume_same_song_does_not_search_again():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 4)
+    assert len(view.shown) == 1
+    player.song = None  # paused or stopped
+    tick_n(mon, clock, 5)
+    player.song = ("Song", "Artist")  # resumed
+    tick_n(mon, clock, 5)
+    assert len(view.shown) == 1
+    assert sp.playback_calls == 1
+
+
+def test_paused_monitor_does_nothing_until_resumed():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    mon.toggle_pause()
+    tick_n(mon, clock, 6)
+    assert sp.playback_calls == 0 and view.shown == []
+    mon.toggle_pause()
+    tick_n(mon, clock, 4)
+    assert view.shown == [URL]
+
+
+def test_stale_answer_is_retried_until_title_matches():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    stale = playback("t0", name="Previous Song")
+    sp.playbacks = [stale, stale, playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 8)  # attempts at seconds 3, 5 and 7
+    assert sp.playback_calls == 3
+    assert view.shown == [URL]
+
+
+def test_stale_answer_gives_up_after_five_attempts():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [{"device": {"name": "PC"}, "item": None}]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 20)
+    assert sp.playback_calls == 5
+    assert view.shown == []
+    assert "did not match" in mon.status
+
+
+def test_rate_limit_blocks_calls_until_retry_after_then_searches():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    sp.errors = [spotipy.SpotifyException(429, -1, "rate", headers={"Retry-After": "7368"})]
+    player.song = ("Song", "Artist")
+    start = clock.t
+    tick_n(mon, clock, 4)  # the first attempt, at start + 3, hits the limit
+    assert sp.playback_calls == 1
+    assert "rate limit" in mon.status
+    clock.t = start + 3 + 7367
+    mon.tick()
+    assert sp.playback_calls == 1
+    clock.t = start + 3 + 7368
+    mon.tick()
+    assert sp.playback_calls == 2
+    assert view.shown == [URL]
+
+
+def test_forbidden_blocks_for_five_minutes():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    sp.errors = [spotipy.SpotifyException(403, -1, "no")]
+    player.song = ("Song", "Artist")
+    start = clock.t
+    tick_n(mon, clock, 4)
+    assert "refused" in mon.status
+    clock.t = start + 3 + 299
+    mon.tick()
+    assert sp.playback_calls == 1
+    clock.t = start + 3 + 300
+    mon.tick()
+    assert view.shown == [URL]
+
+
+def test_other_error_blocks_30_seconds_and_keeps_the_song():
+    mon, player, sp, view, clock = make()
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    sp.errors = [RuntimeError("network down")]
+    player.song = ("Song", "Artist")
+    start = clock.t
+    tick_n(mon, clock, 4)
+    assert sp.playback_calls == 1 and view.shown == []
+    clock.t = start + 3 + 29
+    mon.tick()
+    assert sp.playback_calls == 1
+    clock.t = start + 3 + 30
+    mon.tick()
+    assert view.shown == [URL]
+
+
+def test_invalid_grant_deletes_token_file(tmp_path):
+    token = tmp_path / "token.json"
+    token.write_text("{}")
+    mon, player, sp, view, clock = make(token_path=str(token))
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    sp.errors = [SpotifyOauthError("invalid_grant: Invalid refresh token")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 4)
+    assert not token.exists()
+
+
+def test_song_removed_from_liked_hides_the_window():
+    mon, player, sp, view, clock = make(view=FakeView(can_hide=True))
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 4)
+    assert len(view.shown) == 1
+    sp.liked.discard("t1")  # the user moved it into a playlist
+    tick_n(mon, clock, 30)
+    assert view.hides == 1
+
+
+def test_browser_view_is_never_hidden(monkeypatch):
+    opened = []
+    monkeypatch.setattr(sg.webbrowser, "open", opened.append)
+    mon, player, sp, view, clock = make(view=sg.BrowserView())
+    sp.liked = {"t1"}
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 4)
+    sp.liked.discard("t1")
+    tick_n(mon, clock, 30)
+    assert opened == [URL]
+    assert sp.contains_calls == 1  # the check that would hide it never runs
+
+
+@pytest.mark.parametrize("pb", [
+    playback("e1", kind="episode"),
+    {"device": {"name": "PC"}, "item": {"type": "track", "id": None, "name": "Song",
+                                       "artists": [{"name": "Artist"}]}},
+], ids=["podcast", "local-file"])
+def test_podcasts_and_local_files_are_ignored(pb):
+    mon, player, sp, view, clock = make()
+    sp.liked = {"e1"}
+    sp.playbacks = [pb]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 6)
+    assert view.shown == []
+    assert sp.contains_calls == 0
+
+
+def test_search_now_searches_an_unliked_song_without_waiting():
+    mon, player, sp, view, clock = make()
+    sp.liked = set()
+    sp.playbacks = [playback("t1")]
+    player.song = ("Song", "Artist")
+    tick_n(mon, clock, 1)
+    mon.search_now()
+    tick_n(mon, clock, 1)
+    assert view.shown == [URL]
+    assert sp.playback_calls == 0
+    tick_n(mon, clock, 10)
+    assert view.shown == [URL]
+
+
+def test_run_keeps_going_after_a_tick_fails():
+    mon, _, _, _, _ = make()
+    stop = threading.Event()
+    calls = {"n": 0}
+
+    def flaky_tick():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        if calls["n"] == 3:
+            stop.set()
+
+    mon.tick = flaky_tick
+    mon.run(stop)
+    assert calls["n"] == 3
+
+
+class Hooks(list):
+    """Stands in for pywebview's events.closing, which accepts handlers with +=."""
+
+    def __iadd__(self, handler):
+        self.append(handler)
+        return self
+
+
+class FakeWindow:
+    def __init__(self):
+        self.events = types.SimpleNamespace(closing=Hooks())
+        self.loaded, self.shows, self.hides, self.destroyed = [], 0, 0, 0
+
+    def load_url(self, url):
+        self.loaded.append(url)
+
+    def show(self):
+        self.shows += 1
+
+    def hide(self):
+        self.hides += 1
+
+    def destroy(self):
+        self.destroyed += 1
+
+    def fire_closing(self):
+        return [handler() for handler in self.events.closing][0]
+
+
+def test_window_view_hides_on_close_and_only_quits_when_asked():
+    win = FakeWindow()
+    view = sg.WindowView(win)
+    view.show("https://a.example")
+    view.show("https://b.example")
+    assert win.loaded == ["https://a.example", "https://b.example"]
+    assert win.shows == 1  # an open window is not shown again, so it keeps focus
+    assert win.fire_closing() is False  # the X button
+    assert view.visible is False and win.hides == 1
+    view.show("https://c.example")
+    assert win.shows == 2
+    view.quit()
+    assert win.destroyed == 1
+    assert win.fire_closing() is True
+
+
+def test_retry_after_defaults_to_60_seconds():
+    assert sg._retry_after(spotipy.SpotifyException(429, -1, "x", headers=None)) == 60
+    assert sg._retry_after(spotipy.SpotifyException(429, -1, "x", headers={"Retry-After": "soon"})) == 60
+    assert sg._wait_text(7368) == "2 h 3 min"
+    assert sg._wait_text(60) == "1 min"
+
+
+def test_data_dir_falls_back_to_home_without_localappdata(monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = sg.data_dir()
+    assert path == os.path.join(str(tmp_path), ".spotify-genre-searcher")
+    assert os.path.isdir(path)
+
+
+def test_import_works_without_localappdata_or_config(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "LOCALAPPDATA"}
+    env["PYTHONPATH"] = ROOT
+    proc = subprocess.run([sys.executable, "-c", "import spotify_genre"], cwd=str(tmp_path),
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

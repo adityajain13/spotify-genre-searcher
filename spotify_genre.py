@@ -1,48 +1,325 @@
+"""Windows tray app: searches a song's genre when one of your Liked Songs plays on this PC.
+
+Local playback comes from Windows' media session list (no network). Spotify's Web API is only
+asked whether the song is liked and which device is playing it.
+"""
+import asyncio
+import contextlib
+import ctypes
+import logging
+import math
 import os
-import spotipy
-from spotipy.oauth2 import SpotifyOAuth
-import webbrowser
+import socket
+import sys
+import threading
 import time
 import urllib.parse
-import threading
-import pystray
-from PIL import Image, ImageDraw
+import webbrowser
+from logging.handlers import RotatingFileHandler
 
-# Credentials and personal settings live in config.py, which is gitignored.
-# Copy config.example.py to config.py and fill in your own values.
-# (The credentials that appeared in earlier commits were examples from testing
-# and are not valid.)
-try:
-    import config
-except ImportError:
-    raise SystemExit("config.py not found. Copy config.example.py to config.py and add your Spotify app credentials.")
+import spotipy
+from spotipy.cache_handler import CacheFileHandler
+from spotipy.oauth2 import SpotifyOauthError, SpotifyPKCE
 
-CLIENT_ID      = config.CLIENT_ID
-CLIENT_SECRET  = config.CLIENT_SECRET
-REDIRECT_URI   = getattr(config, "REDIRECT_URI", "https://open.spotify.com")
-MY_DEVICE_NAME = getattr(config, "MY_DEVICE_NAME", None)
-CACHE_PATH     = getattr(config, "CACHE_PATH", None) or os.path.join(os.path.expanduser("~"), ".spotify_cache")
+REDIRECT_URI = "http://127.0.0.1:8888/callback"  # must be registered in the Spotify dashboard
+SCOPE = "user-library-read user-read-playback-state"
+APP_NAME = "Spotify Genre Searcher"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "SpotifyGenreSearcher"
+LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Spotify Genre Searcher.pyw")
+LOCAL_SECONDS = 3     # a song must play this long first, so skipping through songs costs no API calls
+RECHECK_SECONDS = 20  # how often a shown song is re-checked against Liked Songs
+RETRY_GAP = 2         # spacing between tries while Spotify's answer lags the local player
+MAX_ATTEMPTS = 5
+CONFIG_HELP = ("Copy config.example.py to config.py in the app folder, put your Spotify app's Client ID "
+               "in CLIENT_ID, and add http://127.0.0.1:8888/callback as a Redirect URI in the Spotify "
+               "developer dashboard.")
 
-SCOPE = "user-read-currently-playing user-library-read user-read-playback-state"
+log = logging.getLogger("spotify_genre")
 
-sp = spotipy.Spotify(auth_manager=SpotifyOAuth(
-    client_id=CLIENT_ID,
-    client_secret=CLIENT_SECRET,
-    redirect_uri=REDIRECT_URI,
-    scope=SCOPE,
-    cache_path=CACHE_PATH
-))
 
-def is_liked(track_id):
-    result = sp.current_user_saved_tracks_contains([track_id])
-    return result[0] if result else False
+def search_url(title, artist):
+    return "https://www.google.com/search?" + urllib.parse.urlencode({"q": f"{title} {artist} genre"})
 
-def open_genre_search(title, artist):
-    query = f"{title} {artist} genre"
-    url = "https://www.google.com/search?q=" + urllib.parse.quote(query)
-    webbrowser.open(url)
+
+def _norm(text):
+    return (text or "").strip().casefold()
+
+
+def data_dir():
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        path = os.path.join(base, "SpotifyGenreSearcher")
+    else:
+        path = os.path.join(os.path.expanduser("~"), ".spotify-genre-searcher")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def setup_logging(data):
+    # pythonw has no console, so the log file is the only record of what happened.
+    handler = RotatingFileHandler(os.path.join(data, "app.log"), maxBytes=500 * 1024,
+                                  backupCount=1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.getLogger().addHandler(handler)
+    logging.getLogger().setLevel(logging.INFO)
+
+
+def _load_config():
+    """Returns the config module, or None after a message box says what to fix."""
+    error = None
+    try:
+        import config
+        if str(getattr(config, "CLIENT_ID", "") or "") in ("", "your_client_id"):
+            error = "CLIENT_ID in config.py is not set. " + CONFIG_HELP
+    except Exception as e:  # missing file, or an error inside it
+        error = f"config.py could not be loaded ({e}). " + CONFIG_HELP
+    if error:
+        log.error(error)
+        ctypes.windll.user32.MessageBoxW(None, error, APP_NAME, 0x10)  # MB_ICONERROR; Windows only
+        return None
+    return config
+
+
+def take_single_instance_lock():
+    """Returns the mutex handle, or None when another copy already holds it."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p  # else the handle is truncated on 64-bit
+    handle = kernel32.CreateMutexW(None, False, "SpotifyGenreSearcher.SingleInstance")
+    return None if ctypes.get_last_error() == 183 else handle  # 183 = ERROR_ALREADY_EXISTS
+
+
+def make_spotify(client_id, token_path):
+    auth = SpotifyPKCE(client_id=client_id, redirect_uri=REDIRECT_URI, scope=SCOPE,
+                       cache_handler=CacheFileHandler(cache_path=token_path), open_browser=True)
+    # retries=0: by default spotipy sleeps through the whole Retry-After, which was hours.
+    return spotipy.Spotify(auth_manager=auth, retries=0, status_retries=0, requests_timeout=10)
+
+
+class LocalPlayer:
+    """What Windows' media session list says Spotify is playing. Use from one thread only."""
+
+    def __init__(self):
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager as Manager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status)
+        self._loop = asyncio.new_event_loop()
+        self._playing = Status.PLAYING
+        self._manager = self._await(Manager.request_async())  # kept: its session list updates live
+
+    def _await(self, awaitable):
+        async def wait():
+            return await awaitable
+        return self._loop.run_until_complete(wait())
+
+    def now_playing(self):
+        for session in self._manager.get_sessions():
+            if "spotify" not in (session.source_app_user_model_id or "").lower():
+                continue
+            if session.get_playback_info().playback_status != self._playing:
+                continue
+            props = self._await(session.try_get_media_properties_async())
+            title = (props.title or "").strip()
+            return (title, (props.artist or "").strip()) if title else None
+        return None
+
+
+class BrowserView:
+    can_hide = False
+
+    def show(self, url):
+        webbrowser.open(url)
+
+    def hide(self):
+        pass
+
+
+class WindowView:
+    can_hide = True
+
+    def __init__(self, window):
+        self.window = window
+        self.visible = False
+        self.quitting = False
+        window.events.closing += self._on_closing
+
+    def show(self, url):
+        self.window.load_url(url)
+        if not self.visible:  # an open window is not shown again, so it keeps focus
+            self.window.show()
+            self.visible = True
+
+    def hide(self):
+        self.window.hide()
+        self.visible = False
+
+    def quit(self):
+        self.quitting = True
+        self.window.destroy()  # fires the closing event, which is why the flag exists
+
+    def _on_closing(self):
+        if self.quitting:
+            return True
+        self.window.hide()  # the X button hides; the next search may need the window again
+        self.visible = False
+        return False
+
+
+def _retry_after(e):
+    try:
+        return int((e.headers or {}).get("Retry-After", 60))
+    except (TypeError, ValueError):
+        return 60
+
+
+def _wait_text(seconds):
+    minutes = max(1, math.ceil(seconds / 60))
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+class Monitor:
+    def __init__(self, player, spotify, view, device_name, clock=time.monotonic, sleep=time.sleep,
+                 token_path=None):
+        self.player, self.spotify, self.view, self.device_name = player, spotify, view, device_name
+        self.clock, self.sleep, self.token_path = clock, sleep, token_path
+        self.on_status = None  # called after each change, so the tray can redraw
+        self.paused, self.status = False, "Starting"
+        self._search_now = threading.Event()  # set from the tray thread
+        self._song, self._seen_at, self._handled = None, 0.0, False
+        self._attempts, self._last_try, self._last_handled_id = 0, 0.0, None
+        self._shown_id, self._shown_song, self._last_check = None, None, 0.0
+        self._blocked_until = 0.0
+
+    @property
+    def status(self):
+        return self._status
+
+    @status.setter
+    def status(self, text):
+        changed = text != getattr(self, "_status", None)
+        self._status = text
+        if changed and self.on_status:
+            try:
+                self.on_status()
+            except Exception:
+                log.exception("Could not refresh the tray")
+
+    def search_now(self):
+        self._search_now.set()
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        self.status = "Paused" if self.paused else "Waiting for playback"
+
+    def run(self, stop):
+        while not stop.is_set():
+            try:
+                self.tick()
+            except Exception:
+                log.exception("Monitor tick failed")  # one bad tick must not end the loop
+            self.sleep(1)
+
+    def tick(self):
+        if self.paused:
+            return
+        song = self.player.now_playing()
+        forced = self._search_now.is_set()
+        self._search_now.clear()
+        if song is None:  # paused or stopped: keep state, so resuming the same song searches nothing
+            if forced:
+                self.status = "Nothing playing to search"
+            return
+        now = self.clock()
+        if song != self._song:
+            self._song, self._seen_at, self._handled, self._attempts = song, now, False, 0
+            self.status = f"Playing {song[0]}"
+        if forced:  # "Search this song now" skips the Liked Songs check and the wait
+            self.view.show(search_url(*song))
+            self._shown_id, self._shown_song, self._handled = None, song, True
+            self.status = f"Searching {song[0]}"
+        elif self._handled:
+            self._check_still_liked(song, now)
+        elif (now - self._seen_at >= LOCAL_SECONDS and now >= self._blocked_until
+              and (not self._attempts or now - self._last_try >= RETRY_GAP)):
+            self._handle(song, now)
+
+    def _handle(self, song, now):
+        self._attempts += 1
+        self._last_try = now
+        try:
+            pb = self.spotify.current_playback() or {}
+            item = pb.get("item")
+            if not item or _norm(item.get("name")) != _norm(song[0]):
+                # Spotify's answer can lag the local player, so retry; on the last try accept what it has.
+                if self._attempts < MAX_ATTEMPTS:
+                    self.status = "Waiting for Spotify to catch up"
+                    return
+                if not item or item.get("id") == self._last_handled_id:
+                    return self._finish("Spotify playback did not match, skipped")
+            device = (pb.get("device") or {}).get("name") or ""
+            if _norm(device) != _norm(self.device_name):
+                return self._finish(f"Playing on {device}, not {self.device_name}")
+            if item.get("type") != "track" or not item.get("id"):
+                return self._finish("Not a Spotify track (podcast or local file), skipped")
+            tid, name = item["id"], item.get("name", "")
+            if not self._is_liked(tid):
+                return self._finish(f"Not in Liked Songs: {name}", tid)
+            artist = (item.get("artists") or [{}])[0].get("name", "")
+            self.view.show(search_url(name, artist))
+            self._shown_id, self._shown_song, self._last_check = tid, song, now
+            self._finish(f"Showing genre search for {name}", tid)
+        except Exception as e:
+            self._api_error(e, now)
+
+    def _finish(self, status, tid=None):
+        self._handled = True
+        if tid:
+            self._last_handled_id = tid
+        self.status = status
+        log.info(status)
+
+    def _is_liked(self, tid):
+        result = self.spotify.current_user_saved_tracks_contains([tid])
+        return bool(result and result[0])
+
+    def _check_still_liked(self, song, now):
+        # Only while the shown song still plays: the user may have moved it into a playlist.
+        if (self._shown_id is None or song != self._shown_song or not self.view.can_hide
+                or now < self._blocked_until or now - self._last_check < RECHECK_SECONDS):
+            return
+        self._last_check = now
+        try:
+            if self._is_liked(self._shown_id):
+                return
+        except Exception as e:
+            return self._api_error(e, now)
+        self.view.hide()
+        self._shown_id = None
+        self.status = "Removed from Liked Songs, search hidden"
+        log.info(self.status)
+
+    def _api_error(self, e, now):
+        code = e.http_status if isinstance(e, spotipy.SpotifyException) else None
+        if code == 429:
+            wait = _retry_after(e)
+            self._blocked_until = now + wait
+            self.status = f"Spotify rate limit, resuming in {_wait_text(wait)}"
+            log.warning("Spotify rate limit, waiting %s s", wait)
+        elif code == 403:
+            self._blocked_until = now + 300
+            self.status = "Spotify refused the request, retrying in 5 min"
+            log.error("Spotify refused the request: %s", e)
+        else:
+            self._blocked_until = now + 30
+            self.status = "Spotify error, retrying in 30 s"
+            log.error("Spotify call failed: %s", e, exc_info=e)
+            if isinstance(e, SpotifyOauthError) and "invalid_grant" in str(e) and self.token_path:
+                with contextlib.suppress(OSError):
+                    os.remove(self.token_path)  # the next attempt signs in again
+
 
 def make_tray_icon():
+    from PIL import Image, ImageDraw
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -58,47 +335,125 @@ def make_tray_icon():
     d.line([48, 46, 55, 53], fill=(255, 255, 255), width=3)
     return img
 
-def monitor_spotify():
-    last_track_id = None
-    while True:
-        try:
-            current = sp.current_playback()
-            if current and current.get("is_playing"):
-                device_name = current.get("device", {}).get("name", "")
-                if MY_DEVICE_NAME is None:
-                    print(f"Playing on device: {device_name}  (set MY_DEVICE_NAME in config.py)")
-                if device_name != MY_DEVICE_NAME:
-                    last_track_id = None
-                    time.sleep(30)
-                    continue
-                item = current.get("item")
-                if item:
-                    track_id = item["id"]
-                    title    = item["name"]
-                    artist   = item["artists"][0]["name"]
-                    if track_id != last_track_id:
-                        last_track_id = track_id
-                        if is_liked(track_id):
-                            open_genre_search(title, artist)
-        except Exception as e:
-            print(f"Error: {e}")
-        time.sleep(30)
 
-def quit_app(icon, item):
-    icon.stop()
+def startup_enabled():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, RUN_VALUE)
+        return True
+    except OSError:
+        return False
+
+
+def set_startup(on):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if on:
+            pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, f'"{pythonw}" "{LAUNCHER}"')
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                winreg.DeleteValue(key, RUN_VALUE)
+
+
+def build_tray(monitor, log_path, quit_app):
+    import pystray
+
+    def toggle_startup(icon, item):
+        try:
+            set_startup(not startup_enabled())
+        except OSError as e:
+            log.error("Could not change Start with Windows: %s", e)
+
+    menu = pystray.Menu(
+        pystray.MenuItem(lambda item: monitor.status, None, enabled=False),
+        pystray.MenuItem("Search this song now", lambda icon, item: monitor.search_now()),
+        pystray.MenuItem("Pause", lambda icon, item: monitor.toggle_pause(),
+                         checked=lambda item: monitor.paused),
+        pystray.MenuItem("Start with Windows", toggle_startup, checked=lambda item: startup_enabled()),
+        pystray.MenuItem("Open log", lambda icon, item: os.startfile(log_path)),
+        pystray.MenuItem("Quit", quit_app),
+    )
+    icon = pystray.Icon(APP_NAME, make_tray_icon(), APP_NAME, menu=menu)
+
+    def refresh():  # pystray builds the Windows menu once, so new text needs an explicit update
+        icon.title = f"{APP_NAME}: {monitor.status}"[:127]  # Windows caps tooltips at 127 characters
+        icon.update_menu()
+
+    monitor.on_status = refresh
+    return icon
+
+
+def _worker(monitor, stop):
+    try:
+        monitor.player = LocalPlayer()  # built on this thread: WinRT objects stay with their thread
+    except Exception:
+        log.exception("Could not start Windows media detection")
+        monitor.status = "Media detection failed, see log"
+        return
+    monitor.run(stop)
+
 
 def main():
-    threading.Thread(target=monitor_spotify, daemon=True).start()
+    data = data_dir()
+    setup_logging(data)
+    mutex = take_single_instance_lock()  # held until exit; a second copy returns quietly here
+    if mutex is None:
+        return
+    cfg = _load_config()
+    if cfg is None:
+        return
+    mode = getattr(cfg, "OPEN_IN", "window")
+    if mode not in ("window", "browser"):
+        log.warning("OPEN_IN %r is not 'window' or 'browser'; using 'window'", mode)
+        mode = "window"
+    device = getattr(cfg, "MY_DEVICE_NAME", None) or os.environ.get("COMPUTERNAME") or socket.gethostname()
+    token = os.path.join(data, "token.json")
+    stop = threading.Event()
+    monitor = Monitor(None, make_spotify(cfg.CLIENT_ID, token), BrowserView(), device, token_path=token)
 
-    icon = pystray.Icon(
-        "Spotify Genre Searcher",
-        make_tray_icon(),
-        "Spotify Genre Searcher",
-        menu=pystray.Menu(
-            pystray.MenuItem("Quit", quit_app)
-        )
-    )
-    icon.run()
+    webview = None
+    if mode == "window":
+        try:
+            import webview
+            window = webview.create_window(APP_NAME, html="", hidden=True, width=1000, height=800)
+            monitor.view = WindowView(window)
+        except Exception:
+            log.exception("pywebview is unavailable; opening searches in the browser")
+            webview = None
+
+    tray = None
+
+    def stop_tray():
+        try:
+            tray.stop()
+        except Exception:  # may already be stopped by the other path
+            pass
+
+    def quit_app(icon=None, item=None):
+        stop.set()
+        if isinstance(monitor.view, WindowView):
+            monitor.view.quit()  # destroy() makes webview.start() return below
+        stop_tray()
+
+    tray = build_tray(monitor, os.path.join(data, "app.log"), quit_app)
+    threading.Thread(target=_worker, args=(monitor, stop), name="monitor", daemon=True).start()
+    if webview is None:
+        tray.run()  # browser mode: the tray owns the main thread
+    else:
+        tray.run_detached()
+        try:
+            webview.start(private_mode=False, storage_path=os.path.join(data, "webview"))
+        except Exception:
+            log.exception("The search window failed; opening searches in the browser")
+            monitor.view = BrowserView()
+            stop.wait()  # the tray keeps running until Quit
+        stop_tray()
+    stop.set()
+    logging.shutdown()
+    os._exit(0)  # pystray/pywebview threads may not be daemons, so Quit ends the process explicitly
+
 
 if __name__ == "__main__":
     main()

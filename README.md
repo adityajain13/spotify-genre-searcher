@@ -1,68 +1,61 @@
 # spotify-genre-searcher
 
-A lightweight Windows background tool that detects when a liked song is playing on Spotify and automatically opens a Google search for its genre.
+A Windows tray app that looks up the genre of your Spotify Liked Songs. When a liked song plays on your PC, it shows a Google search for `SONG ARTIST genre`.
 
 ## What it does
 
-- Runs silently in the system tray
-- Polls Spotify every 30 seconds
-- When a song in your Liked Songs plays on your PC, opens `SONG ARTIST genre` in Google
-- Ignores playback from other devices (phone, car, etc.) — triggers on your PC only, regardless of what playlist or album you're playing from
+- Notices a new song within a few seconds, whichever playlist or album it plays from
+- Shows every search in one reusable window instead of opening a tab per song
+- Hides the window when you remove the playing song from Liked Songs, for example after sorting it into a playlist
+- Ignores playback on your phone, car and other devices
+
+It reads the current song from Windows itself and only calls Spotify to check the device and whether the song is liked. That keeps it well away from Spotify's rate limits.
 
 ## Requirements
 
-- Windows
-- Python 3.x
-- A Spotify account
+- Windows 10 or 11 with the Spotify desktop app
+- Python 3.12 or newer
+- Spotify Premium (Spotify requires it for personal developer apps)
 
 ## Setup
 
-### 1. Install dependencies
+1. Install the dependencies from this folder:
 
-```
-pip install spotipy pystray pillow
-```
+   ```
+   python -m pip install -r requirements.txt
+   ```
 
-### 2. Create a Spotify app
+2. Create an app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard). Tick **Web API** and add this redirect URI exactly: `http://127.0.0.1:8888/callback`
 
-1. Go to [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and log in
-2. Click **Create app**
-3. Set the redirect URI to `https://open.spotify.com`
-4. Copy your **Client ID** and **Client Secret**
+3. Copy `config.example.py` to `config.py` and paste in your **Client ID**. No client secret is needed.
 
-### 3. Configure the script
+4. Double-click `Spotify Genre Searcher.pyw` and play a song. Your browser opens once so you can approve access.
 
-Copy `config.example.py` to `config.py` and fill in your values:
+## Tray menu
 
-```python
-CLIENT_ID      = "your_client_id"
-CLIENT_SECRET  = "your_client_secret"
-REDIRECT_URI   = "https://open.spotify.com"
-MY_DEVICE_NAME = "YOUR-PC-NAME"
-CACHE_PATH     = None  # defaults to ~/.spotify_cache
-```
+Right-click the tray icon for:
 
-`config.py` is gitignored, so your credentials stay on your machine.
+- the current status
+- **Search this song now**, which works on songs you have not liked
+- **Pause**
+- **Start with Windows**
+- **Open log**
+- **Quit**
 
-To find your device name, set `MY_DEVICE_NAME = None`, run the script and play something on your PC. It prints the device name in the terminal.
+## Settings
 
-### 4. Authorize
+These go in `config.py`:
 
-Run the script once as `.py`. A browser window will open asking you to authorize — log in and paste the redirect URL back into the terminal. This only happens once.
+| Setting | Default | Meaning |
+|---|---|---|
+| `CLIENT_ID` | | Your Spotify app's Client ID |
+| `MY_DEVICE_NAME` | `None` | Spotify device to follow. `None` uses this PC's name |
+| `OPEN_IN` | `"window"` | `"window"` for one reusable window, `"browser"` for a new tab per song |
 
-### 5. Run in the background
+In browser mode, tabs cannot be reused or closed for you.
 
-Rename the file to `spotify_genre.pyw` and double-click it. A green tray icon will appear in the system tray. Right-click to quit.
+## If nothing happens
 
-### Auto-start with Windows
+Hover over the tray icon to see what it is doing. If it says the song is playing on another device name, set `MY_DEVICE_NAME` to the name shown. **Open log** has the details.
 
-Place a shortcut to `spotify_genre.pyw` in your Startup folder:
-
-1. Press `Win + R`
-2. Type `shell:startup` and hit Enter
-3. Drop the shortcut in there
-
-## Notes
-
-- The Spotify API has rate limits — polling every 30 seconds stays well within them
-- The tool triggers whenever a liked song plays on your specific PC — it doesn't matter which playlist or album you're playing from
+The sign-in token, log and window data are stored in `%LOCALAPPDATA%\SpotifyGenreSearcher`.

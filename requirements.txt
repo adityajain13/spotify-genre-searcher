@@ -1,0 +1,5 @@
+spotipy>=2.26.1
+pystray>=0.19.5
+pillow
+pywebview>=6.0 ; sys_platform == "win32"
+winrt-Windows.Media.Control[all]>=3.0 ; sys_platform == "win32"

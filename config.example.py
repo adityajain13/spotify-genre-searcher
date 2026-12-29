@@ -1,16 +1,15 @@
-# Copy this file to config.py and fill in your own values.
-# config.py is gitignored, so your credentials never end up in the repo.
-#
-# Note: the credentials that appeared in earlier versions of spotify_genre.py
-# were examples from testing and are not valid.
+# Copy this file to config.py in the same folder and fill in your own values.
+# config.py is gitignored, so your Client ID stays out of the repo.
 
 # From your app at https://developer.spotify.com/dashboard
-CLIENT_ID     = "your_client_id"
-CLIENT_SECRET = "your_client_secret"
-REDIRECT_URI  = "https://open.spotify.com"
+# In that app's settings, add this Redirect URI, or sign-in will fail:
+#     http://127.0.0.1:8888/callback
+CLIENT_ID = "your_client_id"
 
-# The name of your PC as Spotify sees it. Playback on other devices is ignored.
-MY_DEVICE_NAME = "YOUR-PC-NAME"
+# The Spotify device name to watch. None means this PC's Windows computer name,
+# which is Spotify's default device name. Playback on other devices is ignored.
+MY_DEVICE_NAME = None
 
-# Where the Spotify login token is cached. Leave as None to use ~/.spotify_cache
-CACHE_PATH = None
+# "window": searches open in one reusable window that hides instead of closing.
+# "browser": each search opens in a new tab in your default browser.
+OPEN_IN = "window"
