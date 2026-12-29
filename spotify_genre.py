@@ -348,7 +348,8 @@ def startup_enabled():
 
 def set_startup(on):
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+    # CreateKeyEx opens the key, or creates it: a fresh Windows profile may not have one.
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if on:
             pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
             winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, f'"{pythonw}" "{LAUNCHER}"')
