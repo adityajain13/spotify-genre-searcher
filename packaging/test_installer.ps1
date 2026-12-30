@@ -87,39 +87,40 @@ function Stop-ProcessTree($Process) {
     }
 }
 
-# a. Wizard screenshots. The wizard is driven with Enter; each page is captured before moving on.
+# Walks through the real wizard and uninstaller, capturing each screen. Runs last: it is only for looks.
 function Save-WizardScreenshots {
     $setup = $null
     try {
         $shell = New-Object -ComObject WScript.Shell
         $setup = Start-Process -FilePath $InstallerPath -ArgumentList "/CLIENTID=$ClientId" -PassThru
-        $window = Find-WindowProcess "$AppName Setup" 60
+        $window = Find-WindowProcess "Setup - $AppName" 60
         if (-not $window) { throw 'the wizard window did not appear' }
-        Start-Sleep -Seconds 2
-        $pages = @('welcome', 'client-id', 'tasks', 'ready')
-        for ($i = 0; $i -lt $pages.Count; $i++) {
-            $null = $shell.AppActivate("$AppName Setup")
+        foreach ($page in '01-welcome', '02-client-id', '03-folder', '04-tasks', '05-ready', '06-finished') {
+            Start-Sleep -Seconds 2
+            $null = $shell.AppActivate($window.Id)
             Start-Sleep -Milliseconds 800
-            Save-Screenshot ('{0:D2}-{1}.png' -f ($i + 1), $pages[$i])
-            if ($i -lt $pages.Count - 1) {
-                $shell.SendKeys('{ENTER}')
-                Start-Sleep -Seconds 2
-            }
+            Save-Screenshot "$page.png"
+            $shell.SendKeys('{ENTER}')
+            if ($page -eq '05-ready') { Start-Sleep -Seconds 20 }
         }
+        Start-Sleep -Seconds 6
+        $un = Start-Process -FilePath $Uninstaller -PassThru
+        foreach ($page in '07-uninstall-confirm:y', '08-uninstall-running:', '09-uninstall-data:y', '10-uninstall-done:{ENTER}') {
+            $name, $key = $page.Split(':')
+            if ($key) { Start-Sleep -Seconds 4 } else { Start-Sleep -Milliseconds 300 }
+            Save-Screenshot "$name.png"
+            if ($key) { $shell.SendKeys($key) }
+        }
+        $null = $un.WaitForExit(10000)
     } catch {
-        Write-Warning "wizard screenshots skipped: $_"
+        Write-Warning "wizard screenshots stopped: $_"
     } finally {
         Stop-ProcessTree $setup
-        Get-Process | Where-Object { $_.MainWindowTitle -like "*$AppName Setup*" } |
-            Stop-Process -Force -ErrorAction SilentlyContinue
     }
 }
 
 if (-not (Test-Path $InstallerPath)) { Fail "installer not found: $InstallerPath" }
 $InstallerPath = (Resolve-Path $InstallerPath).Path
-
-Step 'a. Wizard screenshots (warnings only)'
-Save-WizardScreenshots
 
 Step 'b. Silent install with a Client ID'
 $install = Start-Process -FilePath $InstallerPath -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/CLIENTID=$ClientId" -Wait -PassThru
@@ -171,15 +172,14 @@ try {
     $confirm = Find-WindowProcess "$AppName Uninstall" 30
     if ($confirm) {
         Start-Sleep -Seconds 1
-        Save-Screenshot 'uninstall-confirm.png'
     } else {
-        Write-Warning 'uninstall confirm window not found by title; no screenshot taken'
+        Write-Warning 'uninstall confirm window not found by title'
     }
-    # Focus the dialog by title, or by the uninstaller's process id, so ESC never reaches another window.
+    # Focus the dialog by title, or by the uninstaller's process id, so the key never reaches another window.
     $focused = $shell.AppActivate("$AppName Uninstall") -or $shell.AppActivate($interactive.Id)
     if (-not $focused) { Fail 'could not focus the uninstall confirm dialog' }
     Start-Sleep -Milliseconds 500
-    $shell.SendKeys('{ESC}')  # ESC answers No on the confirm dialog
+    $shell.SendKeys('n')  # No; the dialog has no Cancel, so ESC does nothing
     if (-not $interactive.WaitForExit(15000)) { Fail 'the uninstaller did not close after the dialog was cancelled' }
 } finally {
     Stop-ProcessTree $interactive
@@ -203,6 +203,9 @@ if ($purge.ExitCode -ne 0) { Fail "purge uninstall exited with $($purge.ExitCode
 Wait-Until { -not (Test-Path $AppDir) } 30 'the app folder to be removed (purge)'
 if (Test-Path $DataDir) { Fail "/PURGE left the settings folder behind: $DataDir" }
 Write-Host 'ok: /PURGE removed the settings folder'
+
+Step 'g. Screenshots of the wizard and uninstaller (warnings only)'
+Save-WizardScreenshots
 
 Write-Host 'All installer checks passed.'
 exit 0
