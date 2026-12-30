@@ -33,6 +33,7 @@ LOCAL_SECONDS = 3     # a song must play this long first, so skipping through so
 RECHECK_SECONDS = 20  # how often a shown song is re-checked against Liked Songs
 RETRY_GAP = 2         # spacing between tries while Spotify's answer lags the local player
 MAX_ATTEMPTS = 5
+SOURCE_MATCH = "spotify"  # part of the Spotify app's id in Windows' media session list
 CONFIG_HELP = ("Copy config.example.py to config.py in the app folder, put your Spotify app's Client ID "
                "in CLIENT_ID, and add http://127.0.0.1:8888/callback as a Redirect URI in the Spotify "
                "developer dashboard.")
@@ -154,7 +155,7 @@ class LocalPlayer:
 
     def now_playing(self):
         for session in self._manager.get_sessions():
-            if "spotify" not in (session.source_app_user_model_id or "").lower():
+            if SOURCE_MATCH not in (session.source_app_user_model_id or "").lower():
                 continue
             if session.get_playback_info().playback_status != self._playing:
                 continue

@@ -19,6 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pip install -r requirements.txt pytest "winrt-Windows.Media.Playback[all]"
       - run: pytest tests/test_spotify_genre.py
       - run: python tests/windows_smoke.py
+      - run: python -u tests/windows_songs.py
