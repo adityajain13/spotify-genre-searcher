@@ -6,7 +6,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   build:
@@ -67,10 +66,6 @@ jobs:
 
       - name: Install, run, upgrade, move and uninstall the installer
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 52677338557 -n installer -D old  # TEMP: the 2.0.0 installer
-          export OLD_SETUP="$(cygpath -w "$PWD/old/SpotifyGenreSearcher-Setup.exe")"
           python -m pip install --quiet pillow psutil pyautogui
           python tests/windows_setup.py "dist-installer/Spotify Genre Searcher Setup.exe"

@@ -133,7 +133,7 @@ def inno_migration():
     done = subprocess.run([old_setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/CLIENTID={FAKE_ID}"], timeout=300)
     check("the old installer runs", done.returncode == 0, done.returncode)
     check("the old app is in its own folder", os.path.exists(os.path.join(INNO_FOLDER, EXE_NAME)))
-    check("the old version counts as installed", read_value(INNO_KEY, "InstallLocation") == INNO_FOLDER)
+    check("the old version counts as installed", (read_value(INNO_KEY, "InstallLocation") or "").rstrip("\\") == INNO_FOLDER)
     r = subprocess.run([setup, "/S"], timeout=300)
     check("the new installer takes over quietly", r.returncode == 0, r.returncode)
     check("the new app is in Program Files", os.path.exists(EXE))

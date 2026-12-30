@@ -5,7 +5,7 @@ A Windows tray app that looks up the genre of your Spotify Liked Songs. When a l
 ## What it does
 
 - Notices a new song within a few seconds, whichever playlist or album it plays from
-- Shows every search in one reusable window instead of opening a tab per song
+- Shows every search in one reusable window, brought to the front, instead of opening a tab per song
 - Hides the window when you remove the playing song from Liked Songs, for example after sorting it into a playlist
 - Ignores playback on your phone, car and other devices
 

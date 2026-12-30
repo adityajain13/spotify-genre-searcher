@@ -465,6 +465,7 @@ def main():
         mode = "window"
     device = cfg.MY_DEVICE_NAME or os.environ.get("COMPUTERNAME") or socket.gethostname()
     token = os.path.join(data, "token.json")
+    log.info("Started, following %s, searches open in: %s", device, mode)
     stop = threading.Event()
     monitor = Monitor(None, make_spotify(cfg.CLIENT_ID, token), BrowserView(), device, token_path=token)
 
