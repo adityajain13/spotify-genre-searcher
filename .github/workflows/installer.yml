@@ -6,11 +6,12 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -24,33 +25,52 @@ jobs:
       - name: Build the app folder
         run: pyinstaller --noconfirm packaging/app.spec
 
-      - name: Install Inno Setup
-        shell: pwsh
+      - name: Zip the contents of the app folder
+        shell: bash
         run: |
-          choco upgrade innosetup -y --no-progress
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
-          "ISCC version: $((Get-Item $iscc).VersionInfo.ProductVersion)"
+          python - <<'PY'
+          import pathlib, zipfile
+          folder = pathlib.Path("dist/Spotify Genre Searcher")
+          with zipfile.ZipFile("app.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for path in sorted(folder.rglob("*")):
+                  if path.is_file():
+                      z.write(path, path.relative_to(folder).as_posix())
+          PY
 
-      - name: Compile the installer
-        shell: pwsh
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            setup/target
+          key: ${{ runner.os }}-cargo-installer-${{ hashFiles('setup/Cargo.lock') }}
+
+      - name: Build the uninstaller, then the installer with the app inside
+        shell: bash
         run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          & $iscc packaging\installer.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-
-      - name: Install, run and uninstall the installer
-        shell: pwsh
-        run: ./packaging/test_installer.ps1
+          cd setup
+          cargo build --release
+          cp target/release/spotify-genre-searcher-setup.exe uninstall.exe
+          export SETUP_APP="$(cygpath -w "$PWD/../app.zip")" SETUP_UNINSTALLER="$(cygpath -w "$PWD/uninstall.exe")"
+          cargo build --release
+          mkdir -p ../dist-installer
+          cp target/release/spotify-genre-searcher-setup.exe "../dist-installer/Spotify Genre Searcher Setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
           name: installer
-          path: dist-installer/SpotifyGenreSearcher-Setup.exe
+          path: dist-installer/Spotify Genre Searcher Setup.exe
+          retention-days: 14
 
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screenshots
-          path: screenshots/
-          if-no-files-found: ignore
+      - name: Install, run, upgrade, move and uninstall the installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52677338557 -n installer -D old  # TEMP: the 2.0.0 installer
+          export OLD_SETUP="$(cygpath -w "$PWD/old/SpotifyGenreSearcher-Setup.exe")"
+          python -m pip install --quiet pillow psutil pyautogui
+          python tests/windows_setup.py "dist-installer/Spotify Genre Searcher Setup.exe"

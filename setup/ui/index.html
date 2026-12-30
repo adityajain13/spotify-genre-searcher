@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Spotify Genre Searcher</title>
+    <link rel="stylesheet" href="setup.css" />
+    <script src="setup.js" defer></script>
+  </head>
+  <body>
+    <div class="shelf" data-tauri-drag-region aria-hidden="true">
+      <img src="icon.png" alt="" data-tauri-drag-region />
+      <p class="version" id="version" data-tauri-drag-region></p>
+    </div>
+    <main>
+      <div class="bar" data-tauri-drag-region>
+        <button type="button" id="hide" aria-label="Minimise"><svg viewBox="0 0 16 16"><path d="M3 8.5h10" /></svg></button>
+        <button type="button" id="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3.5 3.5l9 9m0-9l-9 9" /></svg></button>
+      </div>
+
+      <form id="connect" hidden>
+        <h1>Connect Spotify</h1>
+        <p class="lead">The app needs a Client ID from your own free Spotify developer app.</p>
+        <ol class="steps">
+          <li>
+            <span class="n">1</span>
+            <p><button type="button" class="link" id="dashboard">Open the dashboard</button> and create an app with Web API ticked.</p>
+          </li>
+          <li>
+            <span class="n">2</span>
+            <div>
+              <p>Add this redirect URI:</p>
+              <div class="uri">
+                <input type="text" id="redirect" value="http://127.0.0.1:8888/callback" readonly spellcheck="false" aria-label="Redirect URI" />
+                <button type="button" class="link" id="copy">Copy</button>
+              </div>
+            </div>
+          </li>
+          <li>
+            <span class="n">3</span>
+            <div>
+              <label for="client_id">Paste its Client ID here:</label>
+              <input type="text" id="client_id" class="field" maxlength="64" spellcheck="false" autocomplete="off" />
+            </div>
+          </li>
+        </ol>
+        <p class="problem" id="connect_problem" role="alert"></p>
+        <div class="end">
+          <button type="button" class="plain" id="connect_back" hidden>Back</button>
+          <button type="submit" class="main" id="next">Next</button>
+        </div>
+      </form>
+
+      <form id="choose" hidden>
+        <h1>Spotify Genre Searcher</h1>
+        <p class="lead" id="lead">Shows the genre of the Liked Songs you play.</p>
+        <fieldset>
+          <legend class="unseen">Options</legend>
+          <label><input type="checkbox" id="start_menu" /><span class="box"></span>Start menu shortcut</label>
+          <label><input type="checkbox" id="desktop" /><span class="box"></span>Desktop shortcut</label>
+          <label><input type="checkbox" id="with_windows" /><span class="box"></span><span>Start with Windows<small>Waits by the clock until a liked song plays</small></span></label>
+        </fieldset>
+        <div class="folder">
+          <span id="folder_name">Folder</span>
+          <output id="folder" aria-labelledby="folder_name"></output>
+          <button type="button" class="link" id="change">Change</button>
+        </div>
+        <p class="asks" id="asks" hidden>Windows will ask for your permission to use this folder.</p>
+        <p class="problem" id="problem" role="alert"></p>
+        <div class="end">
+          <button type="button" class="link" id="change_id" hidden>Change Client ID</button>
+          <button type="button" class="plain" id="back" hidden>Back</button>
+          <button type="submit" class="main" id="go">Install</button>
+        </div>
+      </form>
+
+      <form id="remove" hidden>
+        <h1>Uninstall?</h1>
+        <p class="lead" id="remove_lead">This takes the app off this PC. Your settings stay, for when you install it again.</p>
+        <fieldset>
+          <legend class="unseen">Options</legend>
+          <label><input type="checkbox" id="delete_settings" /><span class="box"></span>Delete my settings and Spotify sign-in too</label>
+        </fieldset>
+        <p class="danger" id="danger" role="status" hidden>Your Client ID, Spotify sign-in and log on this PC are deleted.</p>
+        <p class="problem" id="remove_problem" role="alert"></p>
+        <div class="end">
+          <button type="button" class="plain" id="keep">Cancel</button>
+          <button type="submit" class="main" id="remove_go">Uninstall</button>
+        </div>
+      </form>
+
+      <section id="working" hidden>
+        <h1 id="working_title">Installing</h1>
+        <p class="lead" role="status">This takes a few seconds.</p>
+        <div class="line"><span></span></div>
+      </section>
+
+      <section id="done" hidden>
+        <h1 tabindex="-1" id="done_title">Installed</h1>
+        <p class="lead" id="done_lead">Spotify Genre Searcher is ready.</p>
+        <div class="end">
+          <button type="button" class="plain" id="leave">Close</button>
+          <button type="button" class="main" id="open">Open</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
