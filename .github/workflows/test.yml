@@ -20,5 +20,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -r requirements.txt pytest
+      # Only for tests/windows_songs.py, which publishes made-up songs to Windows.
+      - run: >-
+          python -m pip install --no-deps --only-binary :all:
+          winrt-Windows.Media.Playback winrt-Windows.Media winrt-Windows.Media.Core winrt-Windows.Storage.Streams
       - run: pytest tests/test_spotify_genre.py
       - run: python tests/windows_smoke.py
+      - run: python -u tests/windows_songs.py

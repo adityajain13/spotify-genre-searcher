@@ -33,6 +33,7 @@ LOCAL_SECONDS = 3     # a song must play this long first, so skipping through so
 RECHECK_SECONDS = 20  # how often a shown song is re-checked against Liked Songs
 RETRY_GAP = 2         # spacing between tries while Spotify's answer lags the local player
 MAX_ATTEMPTS = 5
+SOURCE_MATCH = "spotify"  # part of the Spotify app's id in Windows' media session list
 CONFIG_HELP = ("Copy config.example.py to config.py in the app folder, put your Spotify app's Client ID "
                "in CLIENT_ID, and add http://127.0.0.1:8888/callback as a Redirect URI in the Spotify "
                "developer dashboard.")
@@ -154,7 +155,7 @@ class LocalPlayer:
 
     def now_playing(self):
         for session in self._manager.get_sessions():
-            if "spotify" not in (session.source_app_user_model_id or "").lower():
+            if SOURCE_MATCH not in (session.source_app_user_model_id or "").lower():
                 continue
             if session.get_playback_info().playback_status != self._playing:
                 continue
@@ -185,9 +186,19 @@ class WindowView:
 
     def show(self, url):
         self.window.load_url(url)
-        if not self.visible:  # an open window is not shown again, so it keeps focus
-            self.window.show()
-            self.visible = True
+        self.window.show()
+        self.visible = True
+        self._to_front()
+
+    def _to_front(self):
+        # Windows stops a background app from taking the foreground, but lets it move its own window
+        # above the others: topmost for a moment, then an ordinary window again.
+        user32 = ctypes.WinDLL("user32")
+        hwnd = ctypes.c_void_p(self.window.native.Handle.ToInt64())
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        for level in (-1, -2):  # HWND_TOPMOST, HWND_NOTOPMOST
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(level), 0, 0, 0, 0, 0x0043)  # no move or resize, show
 
     def hide(self):
         self.window.hide()
@@ -273,6 +284,7 @@ class Monitor:
         if song != self._song:
             self._song, self._seen_at, self._handled, self._attempts = song, now, False, 0
             self.status = f"Playing {song[0]}"
+            log.info("New song: %s by %s", *song)
         if forced:  # "Search this song now" skips the Liked Songs check and the wait
             self.view.show(search_url(*song))
             self._shown_id, self._shown_song, self._handled = None, song, True
@@ -289,6 +301,8 @@ class Monitor:
         try:
             pb = self.spotify.current_playback() or {}
             item = pb.get("item")
+            log.info("Spotify answered (try %d): %s on %s", self._attempts, (item or {}).get("name"),
+                     (pb.get("device") or {}).get("name"))
             if not item or _norm(item.get("name")) != _norm(song[0]):
                 # Spotify's answer can lag the local player, so retry; on the last try accept what it has.
                 if self._attempts < MAX_ATTEMPTS:
