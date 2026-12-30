@@ -556,3 +556,23 @@ def test_a_song_played_from_liked_songs_is_searched_even_when_its_id_is_not_save
     tick_n(mon, clock, 60)
     assert view.shown == [URL]
     assert view.hides == 0  # it was never seen as saved, so it cannot be seen to leave
+
+
+def test_switching_the_search_engine_changes_the_open_search_and_later_ones():
+    mon, player, sp, view, clock = make()
+    sp.playbacks, sp.liked, player.song = [playback()], {"t1"}, ("Song", "Artist")
+    tick_n(mon, clock, 6)
+    view.visible = True
+    mon.use_engine("duckduckgo")
+    assert view.shown == [URL, "https://duckduckgo.com/?q=Song+Artist+genre"]
+
+
+def test_saving_the_engine_keeps_the_other_settings(tmp_path):
+    path = tmp_path / "settings.ini"
+    path.write_text("[settings]\nclient_id = abc\ndevice_name = My 100% PC\nopen_in = window\n", encoding="utf-8-sig")
+    assert sg.read_settings_ini(path).SEARCH_WITH == "google"
+    for engine in ("bing", "duckduckgo"):  # added first, then changed
+        sg.save_setting(path, "search_with", engine)
+        cfg = sg.read_settings_ini(path)
+        assert (cfg.SEARCH_WITH, cfg.CLIENT_ID, cfg.MY_DEVICE_NAME) == (engine, "abc", "My 100% PC")
+    assert path.read_text(encoding="utf-8").count("search_with") == 1

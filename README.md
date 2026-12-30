@@ -44,6 +44,7 @@ Right-click the tray icon for:
 
 - the current status
 - **Search this song now**, which works on songs you have not liked
+- **Search with**, to use DuckDuckGo or Bing when Google keeps asking whether you are a robot
 - **Pause**
 - **Start with Windows**
 - **Settings file**
@@ -59,6 +60,7 @@ Open **Settings file** from the tray menu, then restart the app after a change.
 | `client_id` | | Your Spotify app's Client ID |
 | `device_name` | blank | Spotify device to follow. Blank uses this PC's name |
 | `open_in` | `window` | `window` for one reusable window, `browser` for a new tab per song |
+| `search_with` | `google` | `google`, `duckduckgo` or `bing`. Also in the tray menu |
 
 In browser mode, tabs cannot be reused or closed for you.
 

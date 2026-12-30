@@ -13,3 +13,6 @@ MY_DEVICE_NAME = None
 # "window": searches open in one reusable window that hides instead of closing.
 # "browser": each search opens in a new tab in your default browser.
 OPEN_IN = "window"
+
+# "google", "duckduckgo" or "bing". Also in the tray menu under "Search with".
+SEARCH_WITH = "google"

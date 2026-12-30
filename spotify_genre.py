@@ -44,8 +44,14 @@ PLACEHOLDER_CLIENT_ID = "your_client_id"
 log = logging.getLogger("spotify_genre")
 
 
-def search_url(title, artist):
-    return "https://www.google.com/search?" + urllib.parse.urlencode({"q": f"{title} {artist} genre"})
+# Setting name: (menu name, address). Google sometimes asks the window for a robot check, so there is a choice.
+ENGINES = {"google": ("Google", "https://www.google.com/search?"),
+           "duckduckgo": ("DuckDuckGo", "https://duckduckgo.com/?"),
+           "bing": ("Bing", "https://www.bing.com/search?")}
+
+
+def search_url(title, artist, engine="google"):
+    return ENGINES[engine][1] + urllib.parse.urlencode({"q": f"{title} {artist} genre"})
 
 
 def _norm(text):
@@ -87,7 +93,23 @@ def read_settings_ini(path):
         CLIENT_ID=section.get("client_id", "").strip(),
         MY_DEVICE_NAME=section.get("device_name", "").strip() or None,
         OPEN_IN=section.get("open_in", "").strip() or "window",
+        SEARCH_WITH=section.get("search_with", "").strip().lower() or "google",
     )
+
+
+def save_setting(path, key, value):
+    """Changes one line of settings.ini and keeps the rest as it is."""
+    with open(path, encoding="utf-8-sig") as f:
+        lines = f.read().splitlines()
+    line = f"{key} = {value}"
+    for i, old in enumerate(lines):
+        if old.split("=")[0].strip().lower() == key:
+            lines[i] = line
+            break
+    else:
+        lines.insert(next(i for i, old in enumerate(lines) if old.strip() == "[settings]") + 1, line)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def load_settings(data):
@@ -102,7 +124,8 @@ def load_settings(data):
             settings = types.SimpleNamespace(
                 CLIENT_ID=str(getattr(config, "CLIENT_ID", "") or ""),
                 MY_DEVICE_NAME=getattr(config, "MY_DEVICE_NAME", None),
-                OPEN_IN=getattr(config, "OPEN_IN", "window"))
+                OPEN_IN=getattr(config, "OPEN_IN", "window"),
+                SEARCH_WITH=getattr(config, "SEARCH_WITH", "google"))
         else:
             settings = read_settings_ini(os.path.join(data, SETTINGS_FILE))
     except Exception as e:  # missing file, bad syntax, or an error inside config.py
@@ -258,6 +281,7 @@ class Monitor:
         self._attempts, self._last_try, self._last_handled_id = 0, 0.0, None
         self._shown_id, self._shown_song, self._last_check = None, None, 0.0
         self._blocked_until = 0.0
+        self.engine, self._last_search = "google", None
 
     @property
     def status(self):
@@ -272,6 +296,15 @@ class Monitor:
                 self.on_status()
             except Exception:
                 log.exception("Could not refresh the tray")
+
+    def _search(self, title, artist):
+        self._last_search = (title, artist)
+        self.view.show(search_url(title, artist, self.engine))
+
+    def use_engine(self, engine):
+        self.engine = engine
+        if self._last_search and getattr(self.view, "visible", False):
+            self._search(*self._last_search)  # the open window switches at once
 
     def search_now(self):
         self._search_now.set()
@@ -304,7 +337,7 @@ class Monitor:
             self.status = f"Playing {song[0]}"
             log.info("New song: %s by %s", *song)
         if forced:  # "Search this song now" skips the Liked Songs check and the wait
-            self.view.show(search_url(*song))
+            self._search(*song)
             self._shown_id, self._shown_song, self._handled = None, song, True
             self.status = f"Searching {song[0]}"
         elif self._handled:
@@ -343,7 +376,7 @@ class Monitor:
             if not (saved or from_list):
                 return self._finish(f"Not in Liked Songs: {name}", tid)
             artist = (item.get("artists") or [{}])[0].get("name", "")
-            self.view.show(search_url(name, artist))
+            self._search(name, artist)
             # Only a song that Spotify said was saved can later be seen to leave Liked Songs.
             self._shown_id, self._shown_song, self._last_check = ids if saved else None, song, now
             self._finish(f"Showing genre search for {name}", tid)
@@ -437,9 +470,21 @@ def build_tray(monitor, log_path, settings_path, quit_app):
         except OSError as e:
             log.error("Could not change Start with Windows: %s", e)
 
+    def engine_item(engine):
+        def choose(icon, item):
+            monitor.use_engine(engine)
+            if os.path.exists(settings_path):
+                try:
+                    save_setting(settings_path, "search_with", engine)
+                except (OSError, StopIteration) as e:
+                    log.error("Could not save the search engine: %s", e)
+        return pystray.MenuItem(ENGINES[engine][0], choose, radio=True,
+                                checked=lambda item: monitor.engine == engine)
+
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: monitor.status, None, enabled=False),
         pystray.MenuItem("Search this song now", lambda icon, item: monitor.search_now()),
+        pystray.MenuItem("Search with", pystray.Menu(*[engine_item(e) for e in ENGINES])),
         pystray.MenuItem("Pause", lambda icon, item: monitor.toggle_pause(),
                          checked=lambda item: monitor.paused),
         pystray.MenuItem("Start with Windows", toggle_startup, checked=lambda item: startup_enabled()),
@@ -486,6 +531,10 @@ def main():
     log.info("Started, following %s, searches open in: %s", device, mode)
     stop = threading.Event()
     monitor = Monitor(None, make_spotify(cfg.CLIENT_ID, token), BrowserView(), device, token_path=token)
+    if cfg.SEARCH_WITH in ENGINES:
+        monitor.engine = cfg.SEARCH_WITH
+    else:
+        log.warning("SEARCH_WITH %r is not one of %s; using google", cfg.SEARCH_WITH, ", ".join(ENGINES))
 
     webview = None
     if mode == "window":
