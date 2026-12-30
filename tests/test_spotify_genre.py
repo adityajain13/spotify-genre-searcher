@@ -365,6 +365,7 @@ class FakeWindow:
 def test_window_view_hides_on_close_and_only_quits_when_asked(monkeypatch):
     fronts = []
     monkeypatch.setattr(sg.WindowView, "_to_front", lambda self: fronts.append(1))  # Windows only
+    monkeypatch.setattr(sg.WindowView, "_listen_for_keys", lambda self: None)  # Windows only
     win = FakeWindow()
     view = sg.WindowView(win)
     view.show("https://a.example")

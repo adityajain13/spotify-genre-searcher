@@ -21,7 +21,7 @@ user32 = ctypes.windll.user32
 user32.FindWindowW.restype = ctypes.c_void_p
 user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
-SONGS = [("First", "A"), ("Second", "B"), ("Third", "C"), ("Fourth", "D")]
+SONGS = [("First", "A"), ("Second", "B"), ("Third", "C"), ("Fourth", "D"), ("Fifth", "E")]
 current = {}
 
 
@@ -59,6 +59,20 @@ def wait(cond, seconds):
     return False
 
 
+def click_and_ctrl_w(hwnd, from_top):
+    """Clicks in the window, on its title bar or on the page's empty edge, then presses Ctrl+W."""
+    rect = (ctypes.c_long * 4)()
+    user32.GetWindowRect(ctypes.c_void_p(hwnd), rect)
+    user32.SetCursorPos(rect[0] + 60 if from_top < 40 else rect[0] + 16, rect[1] + from_top)
+    user32.mouse_event(2, 0, 0, 0, 0)
+    user32.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(0.7)
+    for key, up in ((0x11, 0), (0x57, 0), (0x57, 2), (0x11, 2)):
+        user32.keybd_event(key, 0, up, 0)
+        time.sleep(0.05)
+    time.sleep(1)
+
+
 def title_of(view):
     query = urllib.parse.parse_qs(urllib.parse.urlparse(view.window.get_current_url() or "").query)
     return (query.get("q") or [""])[0].split(" ")[0]
@@ -84,8 +98,13 @@ def driver(monitor, view, smtc_set):
         shown = title_of(view) == song[0]
         print(f"  in front={front} right song={shown}", flush=True)
         failures += not (ok and front and shown)
-        # Leave it differently each time: X, minimised, then covered by another window.
-        if i == 2:
+        # Leave it differently each time: Ctrl+W on the page, minimised, covered, Ctrl+W on the frame, X.
+        if i in (1, 4):
+            click_and_ctrl_w(hwnd, 300 if i == 1 else 15)
+            hidden = not on_screen()[1] and not view.visible
+            print(f"  Ctrl+W hid it={hidden}", flush=True)
+            failures += not hidden
+        elif i == 2:
             user32.ShowWindow(ctypes.c_void_p(hwnd), 6)
         elif i == 3:
             print(f"  covered={covering(hwnd)}", flush=True)

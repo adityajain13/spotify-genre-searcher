@@ -182,13 +182,31 @@ class WindowView:
         self.window = window
         self.visible = False
         self.quitting = False
+        self._keys_ready = False
         window.events.closing += self._on_closing
 
     def show(self, url):
         self.window.load_url(url)
+        self._listen_for_keys()
         self.window.show()
         self.visible = True
         self._to_front()
+
+    def _listen_for_keys(self):
+        # Ctrl+W hides the window, like closing a tab. The page and the frame around it each get
+        # the keys only while they have the focus, so both are listened to.
+        if self._keys_ready:
+            return
+        form = self.window.native
+        form.KeyPreview = True
+        form.KeyDown += self._on_key
+        form.browser.webview.KeyDown += self._on_key
+        self._keys_ready = True
+
+    def _on_key(self, sender, args):
+        if args.Control and not args.Alt and not args.Shift and args.KeyValue == ord("W"):
+            args.Handled = True
+            self.hide()
 
     def _to_front(self):
         # Windows stops a background app from taking the foreground, but lets it move its own window
