@@ -25,8 +25,8 @@ def main():
     for scale in (1, 2):
         # Welcome and Finished pages: 164x314 at 100% DPI.
         side = Image.new("RGB", (164 * scale, 314 * scale), BLACK)
-        glyph = render("icon.svg", 420 * scale)
-        side.paste(glyph.convert("RGB"), (-62 * scale, -4 * scale))
+        glyph = render("icon.svg", 190 * scale)
+        side.paste(glyph.convert("RGB"), (-13 * scale, 56 * scale))
         side.save(os.path.join(HERE, f"wizard-side-{scale}x.png"))
         render("icon.svg", 58 * scale).save(os.path.join(HERE, f"wizard-small-{scale}x.png"))
 

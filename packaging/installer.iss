@@ -19,7 +19,7 @@ PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-DisableDirPage=auto
+DisableDirPage=yes
 DisableReadyPage=no
 DisableWelcomePage=no
 ArchitecturesAllowed=x64compatible
@@ -139,6 +139,13 @@ begin
   Result := DataDirPath + '\settings.ini';
 end;
 
+// The dark style repaints all text in its own colour unless seFont is taken off the control.
+procedure TintText(Control: TControl; TextFont: TFont; Color: TColor);
+begin
+  Control.StyleElements := Control.StyleElements - [seFont];
+  TextFont.Color := Color;
+end;
+
 // Stops a running copy of the app so its files can be replaced or removed.
 procedure StopRunningApp;
 var
@@ -167,9 +174,9 @@ var
   Link: TNewStaticText;
   Redirect: TNewEdit;
 begin
-  WizardForm.WelcomeLabel1.Font.Color := SpotifyGreen;
-  WizardForm.FinishedHeadingLabel.Font.Color := SpotifyGreen;
-  WizardForm.PageNameLabel.Font.Color := SpotifyGreen;
+  TintText(WizardForm.WelcomeLabel1, WizardForm.WelcomeLabel1.Font, SpotifyGreen);
+  TintText(WizardForm.FinishedHeadingLabel, WizardForm.FinishedHeadingLabel.Font, SpotifyGreen);
+  TintText(WizardForm.PageNameLabel, WizardForm.PageNameLabel.Font, SpotifyGreen);
 
   ClientIdPage := CreateInputQueryPage(wpWelcome,
     'Spotify Client ID',
@@ -189,7 +196,7 @@ begin
   Line.Parent := ClientIdPage.Surface;
   Line.Left := 0;
   Line.Top := Top;
-  Line.Font.Color := HintGrey;
+  TintText(Line, Line.Font, HintGrey);
   Line.Caption := '1. Create an app at the Spotify developer dashboard and tick Web API.';
   Top := Top + ScaleY(20);
 
@@ -197,7 +204,7 @@ begin
   Line.Parent := ClientIdPage.Surface;
   Line.Left := 0;
   Line.Top := Top;
-  Line.Font.Color := HintGrey;
+  TintText(Line, Line.Font, HintGrey);
   Line.Caption := '2. Add the Redirect URI below to that app, exactly as shown.';
   Top := Top + ScaleY(20);
 
@@ -205,7 +212,7 @@ begin
   Line.Parent := ClientIdPage.Surface;
   Line.Left := 0;
   Line.Top := Top;
-  Line.Font.Color := HintGrey;
+  TintText(Line, Line.Font, HintGrey);
   Line.Caption := '3. Copy the Client ID from the app and paste it above.';
   Top := Top + ScaleY(26);
 
@@ -214,7 +221,7 @@ begin
   Link.Left := 0;
   Link.Top := Top;
   Link.Caption := 'Open the Spotify developer dashboard';
-  Link.Font.Color := SpotifyGreen;
+  TintText(Link, Link.Font, SpotifyGreen);
   Link.Font.Style := [fsUnderline];
   Link.Cursor := crHand;
   Link.OnClick := @OpenDashboard;
@@ -224,7 +231,7 @@ begin
   Line.Parent := ClientIdPage.Surface;
   Line.Left := 0;
   Line.Top := Top;
-  Line.Font.Color := HintGrey;
+  TintText(Line, Line.Font, HintGrey);
   Line.Caption := 'Redirect URI (select it and press Ctrl+C to copy):';
   Top := Top + ScaleY(20);
 
@@ -302,7 +309,7 @@ end;
 
 procedure InitializeUninstallProgressForm;
 begin
-  UninstallProgressForm.PageNameLabel.Font.Color := SpotifyGreen;
+  TintText(UninstallProgressForm.PageNameLabel, UninstallProgressForm.PageNameLabel.Font, SpotifyGreen);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

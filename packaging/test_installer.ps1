@@ -95,17 +95,17 @@ function Save-WizardScreenshots {
         $setup = Start-Process -FilePath $InstallerPath -ArgumentList "/CLIENTID=$ClientId" -PassThru
         $window = Find-WindowProcess "Setup - $AppName" 60
         if (-not $window) { throw 'the wizard window did not appear' }
-        foreach ($page in '01-welcome', '02-client-id', '03-folder', '04-tasks', '05-ready', '06-finished') {
+        foreach ($page in '01-welcome', '02-client-id', '03-tasks', '04-ready', '05-finished') {
             Start-Sleep -Seconds 2
             $null = $shell.AppActivate($window.Id)
             Start-Sleep -Milliseconds 800
             Save-Screenshot "$page.png"
             $shell.SendKeys('{ENTER}')
-            if ($page -eq '05-ready') { Start-Sleep -Seconds 20 }
+            if ($page -eq '04-ready') { Start-Sleep -Seconds 20 }
         }
         Start-Sleep -Seconds 6
         $un = Start-Process -FilePath $Uninstaller -PassThru
-        foreach ($page in '07-uninstall-confirm:y', '08-uninstall-running:', '09-uninstall-data:y', '10-uninstall-done:{ENTER}') {
+        foreach ($page in '06-uninstall-confirm:y', '07-uninstall-running:', '08-uninstall-data:y', '09-uninstall-done:{ENTER}') {
             $name, $key = $page.Split(':')
             if ($key) { Start-Sleep -Seconds 4 } else { Start-Sleep -Milliseconds 300 }
             Save-Screenshot "$name.png"
