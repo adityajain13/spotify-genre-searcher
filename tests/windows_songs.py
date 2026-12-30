@@ -76,7 +76,7 @@ def driver(monitor, view, smtc_set):
     for i, song in enumerate(SONGS, 1):
         current["song"] = song
         smtc_set(*song)
-        ok = wait(lambda: on_screen()[1], 25)
+        ok = wait(lambda: on_screen()[1] and monitor._shown_song == song, 25)
         print(f"song {i}: detected={monitor._song} status={monitor.status!r} flag={view.visible} on_screen={on_screen()} url={view.window.get_current_url() if ok else None}", flush=True)
         time.sleep(3)
         hwnd = on_screen()[0]
