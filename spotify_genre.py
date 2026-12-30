@@ -4,6 +4,7 @@ Local playback comes from Windows' media session list (no network). Spotify's We
 asked whether the song is liked and which device is playing it.
 """
 import asyncio
+import configparser
 import contextlib
 import ctypes
 import logging
@@ -13,6 +14,7 @@ import socket
 import sys
 import threading
 import time
+import types
 import urllib.parse
 import webbrowser
 from logging.handlers import RotatingFileHandler
@@ -34,6 +36,9 @@ MAX_ATTEMPTS = 5
 CONFIG_HELP = ("Copy config.example.py to config.py in the app folder, put your Spotify app's Client ID "
                "in CLIENT_ID, and add http://127.0.0.1:8888/callback as a Redirect URI in the Spotify "
                "developer dashboard.")
+INSTALLER_HELP = "Run the installer again and enter your Client ID on its Client ID page."
+SETTINGS_FILE = "settings.ini"  # written by the installer, in the data folder
+PLACEHOLDER_CLIENT_ID = "your_client_id"
 
 log = logging.getLogger("spotify_genre")
 
@@ -44,6 +49,12 @@ def search_url(title, artist):
 
 def _norm(text):
     return (text or "").strip().casefold()
+
+
+def resource_path(*parts):
+    """A file shipped with the app: next to this file when run from source, in the bundle when frozen."""
+    base = sys._MEIPASS if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, *parts)
 
 
 def data_dir():
@@ -65,20 +76,49 @@ def setup_logging(data):
     logging.getLogger().setLevel(logging.INFO)
 
 
-def _load_config():
-    """Returns the config module, or None after a message box says what to fix."""
-    error = None
+def read_settings_ini(path):
+    """Reads settings.ini as the installer writes it. Only file reads; raises OSError or configparser errors."""
+    parser = configparser.ConfigParser(interpolation=None)  # a % in a name must stay a %
+    with open(path, encoding="utf-8-sig") as f:  # utf-8-sig: Notepad may add a byte order mark
+        parser.read_file(f)
+    section = parser["settings"]
+    return types.SimpleNamespace(
+        CLIENT_ID=section.get("client_id", "").strip(),
+        MY_DEVICE_NAME=section.get("device_name", "").strip() or None,
+        OPEN_IN=section.get("open_in", "").strip() or "window",
+    )
+
+
+def load_settings(data):
+    """Returns the settings, or None after a message box says what to fix."""
+    frozen = getattr(sys, "frozen", False)
+    use_config = not frozen and os.path.exists(resource_path("config.py"))  # source runs keep config.py
+    source = "config.py" if use_config else SETTINGS_FILE
+    help_text = CONFIG_HELP if not frozen else INSTALLER_HELP
     try:
-        import config
-        if str(getattr(config, "CLIENT_ID", "") or "") in ("", "your_client_id"):
-            error = "CLIENT_ID in config.py is not set. " + CONFIG_HELP
-    except Exception as e:  # missing file, or an error inside it
-        error = f"config.py could not be loaded ({e}). " + CONFIG_HELP
-    if error:
-        log.error(error)
-        ctypes.windll.user32.MessageBoxW(None, error, APP_NAME, 0x10)  # MB_ICONERROR; Windows only
-        return None
-    return config
+        if use_config:
+            import config
+            settings = types.SimpleNamespace(
+                CLIENT_ID=str(getattr(config, "CLIENT_ID", "") or ""),
+                MY_DEVICE_NAME=getattr(config, "MY_DEVICE_NAME", None),
+                OPEN_IN=getattr(config, "OPEN_IN", "window"))
+        else:
+            settings = read_settings_ini(os.path.join(data, SETTINGS_FILE))
+    except Exception as e:  # missing file, bad syntax, or an error inside config.py
+        return _settings_error(f"{source} could not be loaded ({e}). " + help_text)
+    if settings.CLIENT_ID in ("", PLACEHOLDER_CLIENT_ID):
+        return _settings_error(f"CLIENT_ID in {source} is not set. " + help_text)
+    return settings
+
+
+def _settings_error(message):
+    log.error(message)
+    _show_message(message)
+    return None
+
+
+def _show_message(message):
+    ctypes.windll.user32.MessageBoxW(None, message, APP_NAME, 0x10)  # MB_ICONERROR; Windows only
 
 
 def take_single_instance_lock():
@@ -319,21 +359,9 @@ class Monitor:
 
 
 def make_tray_icon():
-    from PIL import Image, ImageDraw
-    size = 64
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, size-1, size-1], radius=12, fill=(26, 26, 26))
-    d.rounded_rectangle([4, 4, size-5, size-5], radius=9, fill=(30, 215, 96, 30))
-    note_color = (30, 215, 96)
-    d.rectangle([22, 14, 26, 38], fill=note_color)
-    d.rectangle([26, 14, 36, 18], fill=note_color)
-    d.rectangle([32, 18, 36, 30], fill=note_color)
-    d.ellipse([14, 34, 26, 42], fill=note_color)
-    d.ellipse([24, 26, 36, 34], fill=note_color)
-    d.ellipse([36, 34, 50, 48], outline=(255, 255, 255), width=3)
-    d.line([48, 46, 55, 53], fill=(255, 255, 255), width=3)
-    return img
+    from PIL import Image
+    with Image.open(resource_path("assets", "tray.png")) as source:
+        return source.convert("RGBA").resize((64, 64), Image.LANCZOS)  # simplified art: the tray draws it at 16 px
 
 
 def startup_enabled():
@@ -351,14 +379,18 @@ def set_startup(on):
     # CreateKeyEx opens the key, or creates it: a fresh Windows profile may not have one.
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if on:
-            pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, f'"{pythonw}" "{LAUNCHER}"')
+            if getattr(sys, "frozen", False):
+                command = f'"{sys.executable}"'  # the built exe starts the app by itself
+            else:
+                pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                command = f'"{pythonw}" "{LAUNCHER}"'
+            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
         else:
             with contextlib.suppress(FileNotFoundError):
                 winreg.DeleteValue(key, RUN_VALUE)
 
 
-def build_tray(monitor, log_path, quit_app):
+def build_tray(monitor, log_path, settings_path, quit_app):
     import pystray
 
     def toggle_startup(icon, item):
@@ -373,6 +405,8 @@ def build_tray(monitor, log_path, quit_app):
         pystray.MenuItem("Pause", lambda icon, item: monitor.toggle_pause(),
                          checked=lambda item: monitor.paused),
         pystray.MenuItem("Start with Windows", toggle_startup, checked=lambda item: startup_enabled()),
+        pystray.MenuItem("Settings file", lambda icon, item: os.startfile(settings_path),
+                         visible=lambda item: os.path.exists(settings_path)),
         pystray.MenuItem("Open log", lambda icon, item: os.startfile(log_path)),
         pystray.MenuItem("Quit", quit_app),
     )
@@ -402,14 +436,14 @@ def main():
     mutex = take_single_instance_lock()  # held until exit; a second copy returns quietly here
     if mutex is None:
         return
-    cfg = _load_config()
+    cfg = load_settings(data)
     if cfg is None:
         return
-    mode = getattr(cfg, "OPEN_IN", "window")
+    mode = cfg.OPEN_IN
     if mode not in ("window", "browser"):
         log.warning("OPEN_IN %r is not 'window' or 'browser'; using 'window'", mode)
         mode = "window"
-    device = getattr(cfg, "MY_DEVICE_NAME", None) or os.environ.get("COMPUTERNAME") or socket.gethostname()
+    device = cfg.MY_DEVICE_NAME or os.environ.get("COMPUTERNAME") or socket.gethostname()
     token = os.path.join(data, "token.json")
     stop = threading.Event()
     monitor = Monitor(None, make_spotify(cfg.CLIENT_ID, token), BrowserView(), device, token_path=token)
@@ -438,7 +472,7 @@ def main():
             monitor.view.quit()  # destroy() makes webview.start() return below
         stop_tray()
 
-    tray = build_tray(monitor, os.path.join(data, "app.log"), quit_app)
+    tray = build_tray(monitor, os.path.join(data, "app.log"), os.path.join(data, SETTINGS_FILE), quit_app)
     threading.Thread(target=_worker, args=(monitor, stop), name="monitor", daemon=True).start()
     if webview is None:
         tray.run()  # browser mode: the tray owns the main thread

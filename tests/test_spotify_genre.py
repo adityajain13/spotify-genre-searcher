@@ -1,4 +1,5 @@
 """Unit tests for spotify_genre. They run on Linux too: no Windows APIs are touched."""
+import contextlib
 import os
 import subprocess
 import sys
@@ -399,3 +400,135 @@ def test_import_works_without_localappdata_or_config(tmp_path):
     proc = subprocess.run([sys.executable, "-c", "import spotify_genre"], cwd=str(tmp_path),
                           env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+# --- settings.ini, bundled files and startup (no Windows calls) ---
+
+def write_ini(path, text, bom=False):
+    path.write_bytes(("\ufeff" if bom else "").encode("utf-8") + text.encode("utf-8"))
+    return str(path)
+
+
+def test_read_settings_ini_reads_all_three_keys(tmp_path):
+    path = write_ini(tmp_path / "settings.ini",
+                     "[settings]\nclient_id = 0123456789abcdef0123456789abcdef\n"
+                     "device_name = Living Room PC\nopen_in = browser\n")
+    cfg = sg.read_settings_ini(path)
+    assert cfg.CLIENT_ID == "0123456789abcdef0123456789abcdef"
+    assert cfg.MY_DEVICE_NAME == "Living Room PC"
+    assert cfg.OPEN_IN == "browser"
+
+
+def test_read_settings_ini_blank_values_take_defaults(tmp_path):
+    path = write_ini(tmp_path / "settings.ini",
+                     "[settings]\nclient_id=abc\ndevice_name=\nopen_in=\n")
+    cfg = sg.read_settings_ini(path)
+    assert cfg.MY_DEVICE_NAME is None
+    assert cfg.OPEN_IN == "window"
+
+
+def test_read_settings_ini_missing_file_raises_oserror(tmp_path):
+    with pytest.raises(OSError):
+        sg.read_settings_ini(str(tmp_path / "settings.ini"))
+
+
+def test_read_settings_ini_accepts_a_byte_order_mark(tmp_path):
+    path = write_ini(tmp_path / "settings.ini", "[settings]\nclient_id=abc\n", bom=True)
+    assert sg.read_settings_ini(path).CLIENT_ID == "abc"
+
+
+def test_read_settings_ini_keeps_percent_signs(tmp_path):
+    path = write_ini(tmp_path / "settings.ini",
+                     "[settings]\nclient_id=abc\ndevice_name=Studio 100% PC\n")
+    assert sg.read_settings_ini(path).MY_DEVICE_NAME == "Studio 100% PC"
+
+
+@pytest.fixture
+def frozen_app(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    errors = []
+    monkeypatch.setattr(sg, "_show_message", errors.append)
+    return errors
+
+
+def test_load_settings_reads_the_data_folder_when_frozen(tmp_path, frozen_app):
+    write_ini(tmp_path / "settings.ini", "[settings]\nclient_id=0123456789abcdef0123456789abcdef\n")
+    cfg = sg.load_settings(str(tmp_path))
+    assert cfg.CLIENT_ID == "0123456789abcdef0123456789abcdef"
+    assert cfg.OPEN_IN == "window"
+    assert frozen_app == []
+
+
+def test_load_settings_placeholder_client_id_shows_installer_message(tmp_path, frozen_app):
+    write_ini(tmp_path / "settings.ini", "[settings]\nclient_id=your_client_id\n")
+    assert sg.load_settings(str(tmp_path)) is None
+    assert len(frozen_app) == 1 and "installer" in frozen_app[0]
+
+
+def test_load_settings_blank_client_id_is_an_error(tmp_path, frozen_app):
+    write_ini(tmp_path / "settings.ini", "[settings]\nclient_id=\n")
+    assert sg.load_settings(str(tmp_path)) is None
+    assert len(frozen_app) == 1
+
+
+def test_load_settings_missing_file_shows_message(tmp_path, frozen_app):
+    assert sg.load_settings(str(tmp_path)) is None
+    assert len(frozen_app) == 1 and "settings.ini could not be loaded" in frozen_app[0]
+
+
+def test_resource_path_is_next_to_the_source_when_not_frozen(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    expected = os.path.join(ROOT, "assets", "icon.png")
+    assert sg.resource_path("assets", "icon.png") == expected
+
+
+def test_resource_path_is_inside_the_bundle_when_frozen(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert sg.resource_path("assets", "icon.png") == os.path.join(str(tmp_path), "assets", "icon.png")
+
+
+def test_tray_icon_is_the_bundled_png_at_64_pixels():
+    image = sg.make_tray_icon()
+    assert image.size == (64, 64)
+    assert image.mode == "RGBA"
+
+
+class FakeRegistry:
+    """Stands in for winreg, which only exists on Windows."""
+
+    def __init__(self, monkeypatch):
+        self.values = {}
+        module = types.ModuleType("winreg")
+        module.HKEY_CURRENT_USER = 1
+        module.KEY_SET_VALUE = 2
+        module.REG_SZ = 1
+        module.CreateKeyEx = lambda hive, key, reserved, access: self._key()
+        module.SetValueEx = lambda key, name, reserved, kind, value: self.values.__setitem__(name, value)
+        module.DeleteValue = self._delete
+        monkeypatch.setitem(sys.modules, "winreg", module)
+
+    @staticmethod
+    def _key():
+        return contextlib.nullcontext()
+
+    def _delete(self, key, name):
+        if name not in self.values:
+            raise FileNotFoundError(name)
+        del self.values[name]
+
+
+def test_set_startup_writes_the_exe_alone_when_frozen(monkeypatch):
+    registry = FakeRegistry(monkeypatch)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Apps\Spotify Genre Searcher\Spotify Genre Searcher.exe")
+    sg.set_startup(True)
+    assert registry.values[sg.RUN_VALUE] == '"C:\\Apps\\Spotify Genre Searcher\\Spotify Genre Searcher.exe"'
+    sg.set_startup(False)
+    assert sg.RUN_VALUE not in registry.values
+
+
+def test_set_startup_off_when_value_is_already_missing(monkeypatch):
+    registry = FakeRegistry(monkeypatch)
+    sg.set_startup(False)
+    assert registry.values == {}

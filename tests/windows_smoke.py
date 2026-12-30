@@ -55,7 +55,7 @@ def check_tray_icon():
 
 def check_pystray_detached():
     monitor = sg.Monitor(None, None, sg.BrowserView(), "pc")
-    icon = sg.build_tray(monitor, "app.log", lambda i, item: None)
+    icon = sg.build_tray(monitor, "app.log", "settings.ini", lambda i, item: None)
     icon.run_detached()
     time.sleep(1)
     monitor.status = "x" * 200
