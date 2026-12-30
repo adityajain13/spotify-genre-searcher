@@ -186,9 +186,19 @@ class WindowView:
 
     def show(self, url):
         self.window.load_url(url)
-        if not self.visible:  # an open window is not shown again, so it keeps focus
-            self.window.show()
-            self.visible = True
+        self.window.show()
+        self.visible = True
+        self._to_front()
+
+    def _to_front(self):
+        # Windows stops a background app from taking the foreground, but lets it move its own window
+        # above the others: topmost for a moment, then an ordinary window again.
+        user32 = ctypes.WinDLL("user32")
+        hwnd = ctypes.c_void_p(self.window.native.Handle.ToInt64())
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        for level in (-1, -2):  # HWND_TOPMOST, HWND_NOTOPMOST
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(level), 0, 0, 0, 0, 0x0043)  # no move or resize, show
 
     def hide(self):
         self.window.hide()
@@ -274,6 +284,7 @@ class Monitor:
         if song != self._song:
             self._song, self._seen_at, self._handled, self._attempts = song, now, False, 0
             self.status = f"Playing {song[0]}"
+            log.info("New song: %s by %s", *song)
         if forced:  # "Search this song now" skips the Liked Songs check and the wait
             self.view.show(search_url(*song))
             self._shown_id, self._shown_song, self._handled = None, song, True
@@ -290,6 +301,8 @@ class Monitor:
         try:
             pb = self.spotify.current_playback() or {}
             item = pb.get("item")
+            log.info("Spotify answered (try %d): %s on %s", self._attempts, (item or {}).get("name"),
+                     (pb.get("device") or {}).get("name"))
             if not item or _norm(item.get("name")) != _norm(song[0]):
                 # Spotify's answer can lag the local player, so retry; on the last try accept what it has.
                 if self._attempts < MAX_ATTEMPTS:

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -22,6 +23,17 @@ user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
 user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
 SONGS = [("First", "A"), ("Second", "B"), ("Third", "C"), ("Fourth", "D")]
 current = {}
+
+
+def in_front(hwnd):
+    """The top ordinary window whose centre point is this one: nothing covers it."""
+    rect = (ctypes.c_long * 4)()
+    user32.GetWindowRect(ctypes.c_void_p(hwnd), rect)
+    user32.WindowFromPoint.restype = ctypes.c_void_p
+    user32.WindowFromPoint.argtypes = [ctypes.c_int64]
+    x, y = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+    user32.GetAncestor.restype = ctypes.c_void_p
+    return user32.GetAncestor(ctypes.c_void_p(user32.WindowFromPoint((y << 32) | x)), 2) == hwnd
 
 
 def on_screen():
@@ -47,6 +59,18 @@ def wait(cond, seconds):
     return False
 
 
+def title_of(view):
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(view.window.get_current_url() or "").query)
+    return (query.get("q") or [""])[0].split(" ")[0]
+
+
+def covering(hwnd):
+    """Pushes the search window behind the console the test runs beside. True when that covered it."""
+    user32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(1), 0, 0, 0, 0, 0x0013)  # HWND_BOTTOM
+    time.sleep(0.5)
+    return not in_front(hwnd)
+
+
 def driver(monitor, view, smtc_set):
     failures = 0
     for i, song in enumerate(SONGS, 1):
@@ -54,12 +78,22 @@ def driver(monitor, view, smtc_set):
         smtc_set(*song)
         ok = wait(lambda: on_screen()[1], 25)
         print(f"song {i}: detected={monitor._song} status={monitor.status!r} flag={view.visible} on_screen={on_screen()} url={view.window.get_current_url() if ok else None}", flush=True)
-        failures += not ok
-        time.sleep(4)
-        user32.PostMessageW(on_screen()[0], 0x112, 0xF060, 0)  # WM_SYSCOMMAND, SC_CLOSE: a real X click
+        time.sleep(3)
+        hwnd = on_screen()[0]
+        front = in_front(hwnd) and not user32.IsIconic(ctypes.c_void_p(hwnd))
+        shown = title_of(view) == song[0]
+        print(f"  in front={front} right song={shown}", flush=True)
+        failures += not (ok and front and shown)
+        # Leave it differently each time: X, minimised, then covered by another window.
+        if i == 2:
+            user32.ShowWindow(ctypes.c_void_p(hwnd), 6)
+        elif i == 3:
+            print(f"  covered={covering(hwnd)}", flush=True)
+        else:
+            user32.PostMessageW(hwnd, 0x112, 0xF060, 0)  # WM_SYSCOMMAND, SC_CLOSE: a real X click
         time.sleep(2)
-        print(f"  after X: flag={view.visible} on_screen={on_screen()}", flush=True)
-    print("FAILED" if failures else "all songs opened the window", flush=True)
+        print(f"  afterwards: flag={view.visible} on_screen={on_screen()}", flush=True)
+    print("FAILED" if failures else "all songs came to the front", flush=True)
     os._exit(1 if failures else 0)
 
 
