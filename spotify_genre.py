@@ -316,11 +316,18 @@ class Monitor:
             if item.get("type") != "track" or not item.get("id"):
                 return self._finish("Not a Spotify track (podcast or local file), skipped")
             tid, name = item["id"], item.get("name", "")
-            if not self._is_liked(tid):
+            # Spotify may play another release of a liked song, which has its own id. The id that was
+            # asked for is in linked_from, and a song played from the Liked Songs list is liked anyway.
+            ids = [tid] + [i for i in [(item.get("linked_from") or {}).get("id")] if i]
+            saved = self._is_liked(ids)
+            from_list = (pb.get("context") or {}).get("type") == "collection"
+            log.info("Liked: %s, played from Liked Songs: %s", saved, from_list)
+            if not (saved or from_list):
                 return self._finish(f"Not in Liked Songs: {name}", tid)
             artist = (item.get("artists") or [{}])[0].get("name", "")
             self.view.show(search_url(name, artist))
-            self._shown_id, self._shown_song, self._last_check = tid, song, now
+            # Only a song that Spotify said was saved can later be seen to leave Liked Songs.
+            self._shown_id, self._shown_song, self._last_check = ids if saved else None, song, now
             self._finish(f"Showing genre search for {name}", tid)
         except Exception as e:
             self._api_error(e, now)
@@ -332,9 +339,8 @@ class Monitor:
         self.status = status
         log.info(status)
 
-    def _is_liked(self, tid):
-        result = self.spotify.current_user_saved_tracks_contains([tid])
-        return bool(result and result[0])
+    def _is_liked(self, ids):
+        return any(self.spotify.current_user_saved_tracks_contains(ids) or [])
 
     def _check_still_liked(self, song, now):
         # Only while the shown song still plays: the user may have moved it into a playlist.

@@ -534,3 +534,24 @@ def test_set_startup_off_when_value_is_already_missing(monkeypatch):
     registry = FakeRegistry(monkeypatch)
     sg.set_startup(False)
     assert registry.values == {}
+
+
+def test_another_release_of_a_liked_song_is_searched():
+    mon, player, sp, view, clock = make()
+    answer = playback(tid="other-release")
+    answer["item"]["linked_from"] = {"id": "saved"}
+    sp.playbacks, sp.liked, player.song = [answer], {"saved"}, ("Song", "Artist")
+    tick_n(mon, clock, 40)
+    assert view.shown == [URL] and view.hides == 0
+    sp.liked.clear()  # moved out of Liked Songs while it plays
+    tick_n(mon, clock, 25)
+    assert view.hides == 1
+
+
+def test_a_song_played_from_liked_songs_is_searched_even_when_its_id_is_not_saved():
+    mon, player, sp, view, clock = make()
+    answer = dict(playback(tid="other-release"), context={"type": "collection"})
+    sp.playbacks, player.song = [answer], ("Song", "Artist")
+    tick_n(mon, clock, 60)
+    assert view.shown == [URL]
+    assert view.hides == 0  # it was never seen as saved, so it cannot be seen to leave
