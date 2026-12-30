@@ -161,11 +161,11 @@ end;
 
 procedure InitializeWizard;
 var
-  Edit: TEdit;
+  Edit: TPasswordEdit;  // the type of every edit on an input query page
   Top: Integer;
   Line: TNewStaticText;
   Link: TNewStaticText;
-  Redirect: TEdit;
+  Redirect: TNewEdit;
 begin
   WizardForm.WelcomeLabel1.Font.Color := SpotifyGreen;
   WizardForm.FinishedHeadingLabel.Font.Color := SpotifyGreen;
@@ -228,7 +228,7 @@ begin
   Line.Caption := 'Redirect URI (select it and press Ctrl+C to copy):';
   Top := Top + ScaleY(20);
 
-  Redirect := TEdit.Create(ClientIdPage);
+  Redirect := TNewEdit.Create(ClientIdPage);
   Redirect.Parent := ClientIdPage.Surface;
   Redirect.Left := 0;
   Redirect.Top := Top;
