@@ -54,14 +54,3 @@ jobs:
           name: screenshots
           path: screenshots/
           if-no-files-found: ignore
-
-      - name: TEMP print screenshots
-        if: always()
-        shell: python
-        run: |
-          import base64, glob, io, os
-          from PIL import Image
-          for p in sorted(glob.glob("screenshots/*.png")):
-              im = Image.open(p).convert("RGB"); im.thumbnail((1024, 768)); b = io.BytesIO(); im.save(b, "JPEG", quality=70)
-              t = base64.b64encode(b.getvalue()).decode()
-              for i in range(0, len(t), 4000): print("SHOT", os.path.basename(p), t[i:i+4000])

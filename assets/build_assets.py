@@ -26,9 +26,12 @@ def main():
         # Welcome and Finished pages: 164x314 at 100% DPI.
         side = Image.new("RGB", (164 * scale, 314 * scale), BLACK)
         glyph = render("icon.svg", 190 * scale)
-        side.paste(glyph.convert("RGB"), (-13 * scale, 56 * scale))
+        side.paste(glyph, (-13 * scale, 56 * scale), glyph)
         side.save(os.path.join(HERE, f"wizard-side-{scale}x.png"))
-        render("icon.svg", 58 * scale).save(os.path.join(HERE, f"wizard-small-{scale}x.png"))
+        glyph = render("icon.svg", 58 * scale)
+        small = Image.new("RGB", glyph.size, BLACK)
+        small.paste(glyph, (0, 0), glyph)
+        small.save(os.path.join(HERE, f"wizard-small-{scale}x.png"))
 
 
 if __name__ == "__main__":
