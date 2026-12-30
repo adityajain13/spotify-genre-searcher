@@ -1,6 +1,6 @@
 [package]
 name = "spotify-genre-searcher-setup"
-version = "2.1.1"
+version = "2.1.2"
 edition = "2021"
 publish = false
 description = "Installs, updates, moves and uninstalls Spotify Genre Searcher"

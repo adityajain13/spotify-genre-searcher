@@ -27,6 +27,10 @@ class Clock:
         return self.t
 
 
+def saved(tid, name=None, artist="Someone else"):
+    return {"id": tid, "name": name or f"title of {tid}", "artists": [{"name": artist}]}
+
+
 class FakePlayer:
     def __init__(self):
         self.song = None
@@ -41,7 +45,7 @@ class FakeSpotify:
         self.errors = []      # exceptions raised by the next current_playback calls
         self.liked = set()
         self.playback_calls = 0
-        self.contains_calls = 0
+        self.list_calls = 0
 
     def current_playback(self):
         self.playback_calls += 1
@@ -49,9 +53,10 @@ class FakeSpotify:
             raise self.errors.pop(0)
         return self.playbacks.pop(0) if len(self.playbacks) > 1 else self.playbacks[0]
 
-    def current_user_saved_tracks_contains(self, ids):
-        self.contains_calls += 1
-        return [i in self.liked for i in ids]
+    def current_user_saved_tracks(self, limit, offset):
+        self.list_calls += 1
+        songs = [i if isinstance(i, dict) else saved(i) for i in self.liked]
+        return {"total": len(songs), "items": [{"track": t} for t in songs[offset:offset + limit]]}
 
 
 class FakeView:
@@ -120,7 +125,7 @@ def test_skipped_songs_make_no_api_calls():
         player.song = (f"Song {i}", "Artist")
         tick_n(mon, clock, 2)
     assert sp.playback_calls == 0
-    assert sp.contains_calls == 0
+    assert sp.list_calls == 0
     assert view.shown == []
 
 
@@ -131,7 +136,7 @@ def test_song_not_in_liked_songs_is_not_shown():
     player.song = ("Song", "Artist")
     tick_n(mon, clock, 6)
     assert sp.playback_calls == 1
-    assert sp.contains_calls == 1
+    assert sp.list_calls == 1
     assert view.shown == []
 
 
@@ -142,7 +147,7 @@ def test_song_on_another_device_is_not_shown():
     player.song = ("Song", "Artist")
     tick_n(mon, clock, 6)
     assert view.shown == []
-    assert sp.contains_calls == 0
+    assert sp.list_calls == 0
     assert "Phone" in mon.status and "PC" in mon.status
 
 
@@ -284,7 +289,7 @@ def test_browser_view_is_never_hidden(monkeypatch):
     sp.liked.discard("t1")
     tick_n(mon, clock, 30)
     assert opened == [URL]
-    assert sp.contains_calls == 1  # the check that would hide it never runs
+    assert sp.list_calls == 1  # the check that would hide it never runs
 
 
 @pytest.mark.parametrize("pb", [
@@ -299,7 +304,7 @@ def test_podcasts_and_local_files_are_ignored(pb):
     player.song = ("Song", "Artist")
     tick_n(mon, clock, 6)
     assert view.shown == []
-    assert sp.contains_calls == 0
+    assert sp.list_calls == 0
 
 
 def test_search_now_searches_an_unliked_song_without_waiting():
@@ -537,25 +542,52 @@ def test_set_startup_off_when_value_is_already_missing(monkeypatch):
     assert registry.values == {}
 
 
-def test_another_release_of_a_liked_song_is_searched():
+def test_another_release_of_a_liked_song_is_searched_and_hides_when_it_is_unliked():
     mon, player, sp, view, clock = make()
-    answer = playback(tid="other-release")
-    answer["item"]["linked_from"] = {"id": "saved"}
-    sp.playbacks, sp.liked, player.song = [answer], {"saved"}, ("Song", "Artist")
-    tick_n(mon, clock, 40)
+    sp.liked = [saved(f"x{i}") for i in range(130)]
+    sp.liked[97] = saved("saved-release", "song ", "ARTIST")  # found by title and artist
+    sp.playbacks, player.song = [playback(tid="played-release")], ("Song", "Artist")
+    tick_n(mon, clock, 45)
     assert view.shown == [URL] and view.hides == 0
-    sp.liked.clear()  # moved out of Liked Songs while it plays
+    assert sp.list_calls == 3 + 2  # the whole list once, then one page for each later look
+    del sp.liked[97]
     tick_n(mon, clock, 25)
     assert view.hides == 1
 
 
-def test_a_song_played_from_liked_songs_is_searched_even_when_its_id_is_not_saved():
+def test_another_song_with_the_same_title_is_not_liked():
     mon, player, sp, view, clock = make()
-    answer = dict(playback(tid="other-release"), context={"type": "collection"})
-    sp.playbacks, player.song = [answer], ("Song", "Artist")
-    tick_n(mon, clock, 60)
-    assert view.shown == [URL]
-    assert view.hides == 0  # it was never seen as saved, so it cannot be seen to leave
+    sp.liked = [saved("a", "Song", "Another Artist"), saved("b", "Song - Live", "Artist")]
+    sp.playbacks, player.song = [playback()], ("Song", "Artist")
+    tick_n(mon, clock, 30)
+    assert view.shown == []
+
+
+def liked_songs(songs):
+    clock, sp = Clock(), FakeSpotify()
+    sp.liked = songs
+    return sg.LikedSongs(sp, clock), sp, clock
+
+
+def test_liked_songs_follow_what_is_added_and_removed():
+    songs = [saved(f"x{i}") for i in range(300)]
+    liked, sp, clock = liked_songs(songs)
+    assert liked.has(saved("x200"))
+    songs.insert(0, saved("new"))
+    assert liked.has(saved("new"))  # liked after the list was read
+    del songs[1:20]  # sorted into playlists: everything below moves up
+    assert liked.has(saved("x200")) and not liked.has(saved("x5"))
+    del songs[1:60]  # too many to go by the remembered place
+    calls = sp.list_calls
+    assert liked.has(saved("x250")) and sp.list_calls > calls + 1  # read again
+    calls = sp.list_calls
+    assert liked.has(saved("x251")) and sp.list_calls == calls + 1
+
+
+def test_a_song_is_recognised_by_its_recording_code():
+    song = dict(saved("a", "Your Love"), external_ids={"isrc": "USSM18500224"})
+    liked, _, _ = liked_songs([song])
+    assert liked.has(dict(saved("b", "Your Love - Remastered"), external_ids={"isrc": "USSM18500224"}))
 
 
 def test_switching_the_search_engine_changes_the_open_search_and_later_ones():

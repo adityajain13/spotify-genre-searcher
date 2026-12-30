@@ -46,8 +46,9 @@ class FakeSpotify:
         t, a = current["song"]
         return {"device": {"name": "pc"}, "item": {"type": "track", "id": t, "name": t, "artists": [{"name": a}]}}
 
-    def current_user_saved_tracks_contains(self, ids):
-        return [True]
+    def current_user_saved_tracks(self, limit, offset):
+        songs = [{"track": {"id": "saved " + t, "name": t, "artists": [{"name": a}]}} for t, a in SONGS]
+        return {"total": len(songs), "items": songs[offset:offset + limit]}
 
 
 def wait(cond, seconds):

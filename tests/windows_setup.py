@@ -140,7 +140,7 @@ def inno_migration():
     check("the old app is gone", until(lambda: not os.path.exists(os.path.join(INNO_FOLDER, EXE_NAME)), 60))
     check("the old version's list entry is gone", until(lambda: read_value(INNO_KEY, "InstallLocation") is None, 60))
     check("the old settings are kept", client_id() == FAKE_ID, client_id())
-    check("Windows lists version 2.1.1 after the move", listed("DisplayVersion") == "2.1.1", listed("DisplayVersion"))
+    check("Windows lists version 2.1.2 after the move", listed("DisplayVersion") == "2.1.2", listed("DisplayVersion"))
     r = subprocess.run([UNINSTALL, "/S"], timeout=300)
     check("the migrated app uninstalls quietly", r.returncode == 0 and wait_gone(PROGRAMS), r.returncode)
     shutil.rmtree(DATA, ignore_errors=True)
@@ -207,7 +207,7 @@ leftovers = lambda: [f for f in os.listdir(os.environ["TEMP"]) if f.startswith(N
 check("no unpacked files stay behind", until(lambda: not leftovers(), 20), leftovers())
 
 close_app()
-check("Windows lists version 2.1.1", listed("DisplayVersion") == "2.1.1", listed("DisplayVersion"))
+check("Windows lists version 2.1.2", listed("DisplayVersion") == "2.1.2", listed("DisplayVersion"))
 check("the app is in Program Files", listed() == PROGRAMS, listed())
 
 # Moving: the app goes along with everything that points to it, and other files in the old folder stay

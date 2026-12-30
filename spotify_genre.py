@@ -269,6 +269,62 @@ def _wait_text(seconds):
     return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
 
 
+class LikedSongs:
+    """Finds a playing track in Liked Songs, also when Spotify plays another release of it.
+
+    Asking Spotify whether an id is saved is not enough: it often plays a release with another id than
+    the saved one, says that id is not saved, and no longer tells which one is. So the list itself is
+    read once, and a song in it is recognised by id, by recording code (ISRC), or by title and artist.
+    After that one page is enough to see whether the song is still there.
+    """
+    PAGE = 50            # the most Spotify gives in one answer
+    MAX_AGE = 12 * 3600  # seconds before the whole list is read again
+    DRIFT = 20           # songs added or removed before a remembered place in the list is too far off
+
+    def __init__(self, spotify, clock):
+        self.spotify, self.clock = spotify, clock
+        self._songs, self._read_at = None, 0.0
+
+    @staticmethod
+    def _keys(track):
+        artist = ((track.get("artists") or [{}])[0] or {}).get("name")
+        keys = {("id", track.get("id")), ("isrc", (track.get("external_ids") or {}).get("isrc"))}
+        if track.get("name") and artist:
+            keys.add(("name", _norm(track["name"]), _norm(artist)))
+        return {k for k in keys if k[1]}
+
+    def _page(self, offset):
+        answer = self.spotify.current_user_saved_tracks(limit=self.PAGE, offset=offset)
+        return [self._keys(i.get("track") or {}) for i in answer["items"]], answer["total"]
+
+    def _read_all(self):
+        songs, total = self._page(0)
+        while len(songs) < total:
+            more, total = self._page(len(songs))
+            if not more:
+                break
+            songs += more
+        self._songs, self._read_at = songs, self.clock()
+        log.info("Read %d Liked Songs", len(songs))
+
+    def has(self, track):
+        keys = self._keys(track)
+        fresh = self._songs is not None and self.clock() - self._read_at < self.MAX_AGE
+        if not fresh:
+            self._read_all()
+        place = next((i for i, song in enumerate(self._songs) if song & keys), None)
+        if not fresh:
+            return place is not None
+        # Look again at that part of the list, or at the newest songs for one liked since.
+        page, total = self._page(max(0, (place or 0) - self.PAGE // 2))
+        if any(song & keys for song in page):
+            return True
+        if abs(total - len(self._songs)) > self.DRIFT:
+            self._read_all()
+            return any(song & keys for song in self._songs)
+        return False
+
+
 class Monitor:
     def __init__(self, player, spotify, view, device_name, clock=time.monotonic, sleep=time.sleep,
                  token_path=None):
@@ -279,7 +335,8 @@ class Monitor:
         self._search_now = threading.Event()  # set from the tray thread
         self._song, self._seen_at, self._handled = None, 0.0, False
         self._attempts, self._last_try, self._last_handled_id = 0, 0.0, None
-        self._shown_id, self._shown_song, self._last_check = None, None, 0.0
+        self.liked = LikedSongs(spotify, clock)
+        self._shown_track, self._shown_song, self._last_check = None, None, 0.0
         self._blocked_until = 0.0
         self.engine, self._last_search = "google", None
 
@@ -338,7 +395,7 @@ class Monitor:
             log.info("New song: %s by %s", *song)
         if forced:  # "Search this song now" skips the Liked Songs check and the wait
             self._search(*song)
-            self._shown_id, self._shown_song, self._handled = None, song, True
+            self._shown_track, self._shown_song, self._handled = None, song, True
             self.status = f"Searching {song[0]}"
         elif self._handled:
             self._check_still_liked(song, now)
@@ -367,18 +424,11 @@ class Monitor:
             if item.get("type") != "track" or not item.get("id"):
                 return self._finish("Not a Spotify track (podcast or local file), skipped")
             tid, name = item["id"], item.get("name", "")
-            # Spotify may play another release of a liked song, which has its own id. The id that was
-            # asked for is in linked_from, and a song played from the Liked Songs list is liked anyway.
-            ids = [tid] + [i for i in [(item.get("linked_from") or {}).get("id")] if i]
-            saved = self._is_liked(ids)
-            from_list = (pb.get("context") or {}).get("type") == "collection"
-            log.info("Liked: %s, played from Liked Songs: %s", saved, from_list)
-            if not (saved or from_list):
+            if not self.liked.has(item):
                 return self._finish(f"Not in Liked Songs: {name}", tid)
             artist = (item.get("artists") or [{}])[0].get("name", "")
             self._search(name, artist)
-            # Only a song that Spotify said was saved can later be seen to leave Liked Songs.
-            self._shown_id, self._shown_song, self._last_check = ids if saved else None, song, now
+            self._shown_track, self._shown_song, self._last_check = item, song, now
             self._finish(f"Showing genre search for {name}", tid)
         except Exception as e:
             self._api_error(e, now)
@@ -390,22 +440,19 @@ class Monitor:
         self.status = status
         log.info(status)
 
-    def _is_liked(self, ids):
-        return any(self.spotify.current_user_saved_tracks_contains(ids) or [])
-
     def _check_still_liked(self, song, now):
         # Only while the shown song still plays: the user may have moved it into a playlist.
-        if (self._shown_id is None or song != self._shown_song or not self.view.can_hide
+        if (self._shown_track is None or song != self._shown_song or not self.view.can_hide
                 or now < self._blocked_until or now - self._last_check < RECHECK_SECONDS):
             return
         self._last_check = now
         try:
-            if self._is_liked(self._shown_id):
+            if self.liked.has(self._shown_track):
                 return
         except Exception as e:
             return self._api_error(e, now)
         self.view.hide()
-        self._shown_id = None
+        self._shown_track = None
         self.status = "Removed from Liked Songs, search hidden"
         log.info(self.status)
 
