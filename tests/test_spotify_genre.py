@@ -362,17 +362,19 @@ class FakeWindow:
         return [handler() for handler in self.events.closing][0]
 
 
-def test_window_view_hides_on_close_and_only_quits_when_asked():
+def test_window_view_hides_on_close_and_only_quits_when_asked(monkeypatch):
+    fronts = []
+    monkeypatch.setattr(sg.WindowView, "_to_front", lambda self: fronts.append(1))  # Windows only
     win = FakeWindow()
     view = sg.WindowView(win)
     view.show("https://a.example")
     view.show("https://b.example")
     assert win.loaded == ["https://a.example", "https://b.example"]
-    assert win.shows == 1  # an open window is not shown again, so it keeps focus
+    assert len(fronts) == 2  # every song brings it forward, even when it is open already
     assert win.fire_closing() is False  # the X button
     assert view.visible is False and win.hides == 1
     view.show("https://c.example")
-    assert win.shows == 2
+    assert view.visible is True and win.shows == 3
     view.quit()
     assert win.destroyed == 1
     assert win.fire_closing() is True
